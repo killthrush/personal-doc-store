@@ -1,16 +1,38 @@
-.DS_Store
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
 .venv/
+
+# Tool caches and reports
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.task/
+htmlcov/
+.coverage
+.coverage.*
+
+# Secrets: only the example file is committed
 .env
-*.sqlite
-*.dump
+.env.*
+!.env.example
+
+# Project data: never commit real files, dumps, or catalog contents
 staging/
 quarantine/
 pgdata/
 pgdump/
-htmlcov/
-.coverage
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+*.dump
+*.sqlite
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
