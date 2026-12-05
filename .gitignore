@@ -9,3 +9,8 @@ staging/
 quarantine/
 pgdata/
 pgdump/
+htmlcov/
+.coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

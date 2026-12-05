@@ -1,0 +1,75 @@
+version: "3"
+
+tasks:
+  "init":
+    desc: "Create .venv from the pyenv-pinned Python and install all dependencies"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - uv venv --allow-existing --python "$(pyenv which python)" .venv
+      - uv sync
+    silent: false
+
+  "install-deps":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - uv sync
+    silent: false
+
+  "lock-deps":
+    desc: "Re-resolve dependencies and rewrite uv.lock"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - uv lock
+    silent: false
+
+  "check-lock":
+    desc: "Fail if uv.lock is out of date with pyproject.toml"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - uv lock --check
+    silent: false
+
+  "test:unit":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/pytest tests/unit_tests
+    silent: false
+
+  "test:integration":
+    desc: "Needs local services running: ClamAV (clamd) and Ollama with nomic-embed-text"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/pytest tests/integration_tests -m integration
+    silent: false
+
+  "test:all":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/pytest tests --cov=docstore --cov-report=html
+    silent: false
+
+  "test:coverage":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/pytest tests --cov=docstore --cov-report=term-missing:skip-covered --cov-branch
+    silent: false
+
+  "format":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/ruff check --fix src tests
+      - .venv/bin/ruff format src tests
+    silent: false
+
+  "lint":
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/ruff check src tests
+      - .venv/bin/ruff format --check src tests
+      - .venv/bin/mypy
+    silent: false
+
+  "clean":
+    cmds:
+      - rm -rf .pytest_cache .ruff_cache .mypy_cache htmlcov .coverage
+    silent: false
