@@ -1,0 +1,43 @@
+[project]
+name = "docstore"
+version = "0.1.0"
+description = "Personal document store: dedupe, catalog, classify, retrieve"
+authors = [
+    { name = "Ben Peterson", email = "killthrush@hotmail.com" }
+]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "alembic>=1.20.1",
+    "clamd>=1.0.2",
+    "exifread>=3.5.1",
+    "fastapi>=0.165.2",
+    "lief>=1.0.0",
+    "mutagen>=1.48.1",
+    "ollama>=0.6.5",
+    "onnxruntime>=1.32.0",
+    "pefile>=2024.8.26",
+    "pgcli>=4.7.1",
+    "pgvector>=0.5.1",
+    "pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
+    "psycopg[binary]>=3.3.9",
+    "puremagic>=2.3.0",
+    "py7zr>=1.1.4",
+    "pymupdf>=2.2",
+    "rapidocr>=3.10.0",
+    "sqlalchemy>=2.1.10",
+    "typer>=0.29.3",
+    "uvicorn>=0.55.0",
+    "watchdog>=7.1.1",
+    "yara-python>=4.5.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
