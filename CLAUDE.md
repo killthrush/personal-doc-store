@@ -33,7 +33,14 @@ task lint              # ruff check, ruff format --check, mypy
 task clean
 ```
 
-Planned (added with their code): `start:db`, `stop:db`, `backup:db`, `restore-drill:db`, ingest/scan/batch tasks.
+```bash
+task start:db          # docker compose up -d --wait db (Postgres 18 + pgvector, loopback only)
+task stop:db           # stop, data kept
+task backup:db         # pg_dump -Fc to $PGDUMP_DIR (default ./pgdump)
+task restore-drill:db  # restore newest dump into a throwaway container and sanity-check
+```
+
+Planned (added with their code): ingest/scan/batch tasks.
 
 ## Testing and verification
 
@@ -45,13 +52,13 @@ Planned (added with their code): `start:db`, `stop:db`, `backup:db`, `restore-dr
 
 ## Secrets
 
-I never read `.env` or run any task that handles credentials. Maintain `.env` yourself from `.env.example`. Never commit it.
+I never read or print `.env`, and I never run tasks that push credentials to external services. Maintain `.env` yourself from `.env.example` (it must define `POSTGRES_PASSWORD`). Never commit it. Taskfile loads `.env` and docker compose reads it, so the db tasks use it implicitly; to verify compose changes without it I use a throwaway password, temp dirs, and a separate `COMPOSE_PROJECT_NAME`.
 
 ## Local services (Mac server)
 
 - ClamAV: user-level brew service; socket `/opt/homebrew/var/run/clamav/clamd.sock`; signatures refreshed daily by `~/Library/LaunchAgents/local.freshclam.plist`.
 - Ollama: user-level brew service on `127.0.0.1:11434`. Baseline models for benchmarking: `gemma3:12b`, `qwen3:14b`, `nomic-embed-text`.
-- Postgres: Docker (to be added). Back up with dumps; never copy a live data directory.
+- Postgres: Docker Compose (`pgvector/pgvector:pg18-bookworm`, pinned major). Live data is a bind-mounted host folder (`PGDATA_DIR`); back up with `task backup:db` dumps and prove them with `task restore-drill:db`. Never copy the live data directory while running. The restore drill checks that a dump restores and counts tables; it does not yet compare row counts, so extend it once the real schema exists.
 
 ## Repo structure
 

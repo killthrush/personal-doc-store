@@ -1,5 +1,8 @@
 version: "3"
 
+# Loads .env (if present) so db tasks see PGDATA_DIR / PGDUMP_DIR; docker compose reads it too.
+dotenv: [".env"]
+
 tasks:
   "init":
     desc: "Create .venv from the pyenv-pinned Python and install all dependencies"
@@ -27,6 +30,60 @@ tasks:
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
       - uv lock --check
+    silent: false
+
+  "start:db":
+    desc: "Start the Postgres catalog and wait until it is healthy"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - docker compose up -d --wait db
+    silent: false
+
+  "stop:db":
+    desc: "Stop Postgres (data is kept)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - docker compose stop db
+    silent: false
+
+  "backup:db":
+    desc: "pg_dump (custom format) to $PGDUMP_DIR (default ./pgdump)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - |
+        DIR="${PGDUMP_DIR:-pgdump}"
+        mkdir -p "$DIR"
+        FILE="$DIR/docstore-$(date +%Y%m%d-%H%M%S).dump"
+        docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$FILE"
+        if [ ! -s "$FILE" ]; then
+          echo "Dump is empty, removing $FILE"
+          rm -f "$FILE"
+          exit 1
+        fi
+        echo "Wrote $FILE"
+    silent: false
+
+  "restore-drill:db":
+    desc: "Restore the newest dump into a throwaway container and sanity-check it"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - |
+        DIR="${PGDUMP_DIR:-pgdump}"
+        LATEST=$(ls -1t "$DIR"/*.dump | head -1)
+        if [ -z "$LATEST" ]; then
+          echo "No dumps found in $DIR"
+          exit 1
+        fi
+        echo "Restoring $LATEST into scratch container"
+        docker compose --profile drill up -d --wait db-drill
+        STATUS=0
+        docker compose --profile drill exec -T db-drill pg_restore -U postgres -d postgres --no-owner --exit-on-error < "$LATEST" || STATUS=$?
+        if [ "$STATUS" -eq 0 ]; then
+          docker compose --profile drill exec -T db-drill psql -U postgres -tAc "select 'user tables restored: ' || count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema')" || STATUS=$?
+        fi
+        docker compose --profile drill rm -sfv db-drill > /dev/null
+        if [ "$STATUS" -eq 0 ]; then echo "Restore drill passed"; else echo "Restore drill FAILED"; fi
+        exit "$STATUS"
     silent: false
 
   "test:unit":

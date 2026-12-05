@@ -1,0 +1,41 @@
+# Local Postgres catalog for docstore (see PLAN.md revisions 3, 7, 8).
+# Live data is a bind-mounted host folder. Never copy it while the container is running;
+# back up with `task backup:db` (pg_dump) and prove it with `task restore-drill:db`.
+
+# Pinned major version. Upgrading a major version requires dump + restore, not an image bump.
+x-pg-image: &pg-image pgvector/pgvector:pg18-bookworm
+
+services:
+  db:
+    image: *pg-image
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docstore}
+      POSTGRES_DB: ${POSTGRES_DB:-docstore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Loopback only for now. LAN exposure comes later with TLS and per-machine roles.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18+ images keep data under a versioned subdirectory of /var/lib/postgresql.
+      - ${PGDATA_DIR:-./pgdata}:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Throwaway instance used by `task restore-drill:db`: no published ports, data in RAM.
+  db-drill:
+    profiles: ["drill"]
+    image: *pg-image
+    environment:
+      POSTGRES_PASSWORD: drill
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
