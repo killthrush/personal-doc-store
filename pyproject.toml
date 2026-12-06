@@ -32,6 +32,9 @@ dependencies = [
     "yara-python>=4.5.4",
 ]
 
+[project.scripts]
+docstore = "docstore.cli:app"
+
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
@@ -64,6 +67,10 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short --strict-markers"
+filterwarnings = [
+    # SWIG-based dependencies (PyMuPDF) emit these at import time on Python 3.14; harmless noise.
+    "ignore:builtin type .* has no __module__ attribute:DeprecationWarning",
+]
 markers = [
     "integration: Integration tests (require local services: clamd, Ollama, Postgres)",
     "unit: Unit tests (no external services)",

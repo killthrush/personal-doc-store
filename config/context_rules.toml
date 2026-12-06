@@ -1,0 +1,15 @@
+# Path-based context rules: cheap, explicit signals from how files are organized on disk.
+# A rule matches when `path_contains` (case-insensitive) appears in any DIRECTORY name of the file's path,
+# and `kind` (if given) equals the detected kind. First matching rule wins.
+#   category: forced category, used where no model runs (audio is classified by rules only).
+#   hint:     text shown to the model as a folder-context hint; the model still decides.
+
+[[rule]]
+path_contains = "suno"
+kind = "audio"
+category = "suno-music"
+
+[[rule]]
+path_contains = "suno"
+kind = "images"
+hint = "Images in this folder are usually cover art or imagery for Suno-generated songs (category suno-artwork), unless clearly something else such as a screenshot of a document."

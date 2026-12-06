@@ -1,0 +1,40 @@
+# Index-time policy: what is kept out of the store/backup, and what is flagged for follow-up.
+# Matching is case-insensitive. Directory rules prune the whole subtree (nothing beneath is hashed or read).
+# Precedence per path: emergency kit > credential > repo > dot-folder > app/cache dirs; for files:
+# emergency kit > credential > dotfile > log. Flags never store a hash or file content.
+
+[emergency_kit]
+# Flagged "do NOT store in 1Password": keep offline.
+name_contains = ["emergency kit"]
+
+[credential]
+# Flagged "add to 1Password": SSH keys, recovery kits, disk unlock keys, cloud credentials.
+dir_names = [".ssh", ".gnupg", ".aws", ".kube", ".azure", ".docker"]
+dir_keep_names = ["config", "known_hosts", "known_hosts.old", "authorized_keys"]  # not secret: excluded, not flagged
+file_names = [
+  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", "_netrc", ".npmrc", ".pypirc", ".env",
+  ".git-credentials", "kubeconfig", "credentials",
+]
+file_globs = ["*.ppk", "*.pfx", "*.p12", "*.kdbx", "*.keychain", "*.keychain-db", "*.bek", "*.1pux", "*.1pif"]
+name_contains = [
+  "recovery key", "recovery kit", "recovery code", "backup code", "bitlocker", "filevault", "unlock key",
+  "secret key",
+]
+# Files with these extensions are flagged only when their first bytes show a private key (a .key may be
+# a Keynote file, a .pem may be a public certificate).
+sniff_exts = ["pem", "key", "p8", "asc", "txt", ""]
+sniff_max_bytes = 65536
+
+[repo]
+marker = ".git"  # a folder holding this is a repo: flagged, not indexed
+
+[exclude]
+dotfiles = true  # dot-folders and dotfiles are kept out of backups
+dir_names = ["node_modules", "__pycache__", "venv", "site-packages", "Program Files", "Program Files (x86)",
+  "ProgramData", "AppData", "$Recycle.Bin", "System Volume Information"]
+dir_suffixes = [".app"]
+dir_paths = [
+  "steamapps/common", "steamapps/shadercache", "steamapps/workshop", "steamapps/downloading", "steamapps/temp",
+  "Library/Application Support", "Library/Caches", "Library/Containers",
+]
+file_globs = ["*.log", "*.log.*", "*.tmp", "*.temp", "*.crdownload", "*.part", "thumbs.db", "desktop.ini"]

@@ -5,6 +5,7 @@ Python tooling that dedupes, catalogs, classifies, and retrieves a lifetime of p
 ## Key constraints (from PLAN.md)
 
 - **Privacy: content analysis is local only.** Classification runs on local Ollama and ClamAV. Never send file contents to a cloud API. Publishing to external destinations (e.g. Google Photos) is explicit opt-in and never includes `sensitive` items.
+- **Privacy boundary = the local Python process.** Only that process (with local Ollama and ClamAV) reads raw files. Raw contents and excerpts never enter Postgres, logs, or my output; never read file contents directly, run a tool and report from its output. The catalog may hold names, titles and Ollama-written summaries, and I may read the database. **Secrets (SSNs, account/card numbers, license keys, passwords, private keys) must never be stored or shown:** they are redacted at classification time and checked by `task audit:redaction` (counts only; `--fix` scrubs). Run the audit before browsing titles/summaries. Names are not a concern; `REDACT_NAMES` is optional and off by default. `report --details` still requires a TTY; relax it only if the user asks.
 - **Catalog is the source of truth** (Postgres). The archive is hash-named: `store/<kind>/<ab>/<sha256>.<ext>`. `kind` is cosmetic and never changes after landing; tags and everything meaningful live in the catalog.
 - **Never delete data without proof.** A source file may be removed only when its hash is in the store AND the store copy is confirmed in the backup. Deletion tools default to dry-run and re-hash immediately before deleting.
 - **Append-only catalog.** Transition `status`; do not delete rows.
@@ -38,9 +39,27 @@ task start:db          # docker compose up -d --wait db (Postgres 18 + pgvector,
 task stop:db           # stop, data kept
 task backup:db         # pg_dump -Fc to $PGDUMP_DIR (default ./pgdump)
 task restore-drill:db  # restore newest dump into a throwaway container and sanity-check
+task migrate:db        # alembic upgrade head against DATABASE_URL
+task revision:db -- "message"   # autogenerate a migration from src/docstore/db/models.py
+task shell:db          # pgcli on DATABASE_URL
 ```
 
-Planned (added with their code): ingest/scan/batch tasks.
+Schema lives in `src/docstore/db/models.py` (blob, location, machine, batch, classification, tag, blob_tag, scan_result); change it by editing the models, running `task revision:db`, and reviewing the generated file in `migrations/versions/`. `test_models_match_migrations` fails if they drift.
+
+Pipeline stages (each resumable, works off catalog state; `-- ARGS` go to the `docstore` CLI):
+
+```bash
+task index:files -- ~/Downloads --workers 8   # parallel hash + catalog, incremental (priority: dedupe)
+task index:files -- ~/Downloads --dry-run      # per-rule counts/sizes of what the policy keeps out (nothing recorded)
+task report:dupes                             # duplicate groups and reclaimable space
+task report:flags                             # credentials for 1Password, emergency kits, repos, exclusions (paths only)
+task scan:malware                             # ClamAV for blobs not yet scanned
+task classify:files -- --limit 100            # local Ollama (taxonomy v2) + rules for audio; lags safely
+task report:summary -- --list                 # aggregates / filenames; --details needs your own terminal (TTY)
+task audit:redaction                          # counts leftover identifiers/names (REDACT_NAMES); --fix scrubs
+```
+
+Folder-context rules live in `config/context_rules.toml`; the exclusion/credential policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits) lives in `config/policy.toml`. Planned (added with their code): batch/land/backup tasks.
 
 ## Testing and verification
 

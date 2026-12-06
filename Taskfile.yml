@@ -86,6 +86,84 @@ tasks:
         exit "$STATUS"
     silent: false
 
+  "migrate:db":
+    desc: "Apply all Alembic migrations to the database in DATABASE_URL"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/alembic upgrade head
+    silent: false
+
+  "revision:db":
+    desc: "Autogenerate a migration from the models: task revision:db -- \"message\""
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/alembic revision --autogenerate -m "{{.CLI_ARGS}}"
+    silent: false
+
+  "shell:db":
+    desc: "Open pgcli on DATABASE_URL"
+    dir: "{{.USER_WORKING_DIR}}"
+    interactive: true
+    cmds:
+      - .venv/bin/pgcli "$DATABASE_URL"
+    silent: false
+
+  "index:files":
+    desc: "Hash and catalog files in parallel, incremental: task index:files -- ~/Downloads --workers 8"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore index {{.CLI_ARGS}}
+    silent: false
+
+  "scan:malware":
+    desc: "ClamAV-scan blobs not yet scanned"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore malware {{.CLI_ARGS}}
+    silent: false
+
+  "classify:files":
+    desc: "Classify pending blobs with local Ollama (resumable): task classify:files -- --limit 100"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore classify {{.CLI_ARGS}}
+    silent: false
+
+  "report:dupes":
+    desc: "Duplicate groups and reclaimable space"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore dupes {{.CLI_ARGS}}
+    silent: false
+
+  "report:summary":
+    desc: "Aggregate report: --list for filenames; --details only in your own terminal"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore report {{.CLI_ARGS}}
+    silent: false
+
+  "report:flags":
+    desc: "Follow-up lists: credentials for 1Password, emergency kits, repos, exclusions (paths only)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore flags {{.CLI_ARGS}}
+    silent: false
+
+  "reconcile:catalog":
+    desc: "Recompute blob sensitivity from human overrides and current-version classifications"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore reconcile {{.CLI_ARGS}}
+    silent: false
+
+  "audit:redaction":
+    desc: "Count leftover identifiers/names in stored text (counts only); --fix to scrub"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore audit {{.CLI_ARGS}}
+    silent: false
+
   "test:unit":
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
@@ -114,15 +192,15 @@ tasks:
   "format":
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
-      - .venv/bin/ruff check --fix src tests
-      - .venv/bin/ruff format src tests
+      - .venv/bin/ruff check --fix src tests migrations
+      - .venv/bin/ruff format src tests migrations
     silent: false
 
   "lint":
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
-      - .venv/bin/ruff check src tests
-      - .venv/bin/ruff format --check src tests
+      - .venv/bin/ruff check src tests migrations
+      - .venv/bin/ruff format --check src tests migrations
       - .venv/bin/mypy
     silent: false
 
