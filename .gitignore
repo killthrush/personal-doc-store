@@ -36,3 +36,6 @@ pgdump/
 *.swo
 *~
 .DS_Store
+
+# Personal rule files (rules live in Postgres; see config/context_rules.example.toml)
+*.local.toml

@@ -23,6 +23,7 @@ import pymupdf
 from PIL import Image, ImageOps
 
 from docstore.filetype import FileType
+from docstore.redact import configured_names, redact
 
 pillow_heif.register_heif_opener()
 
@@ -51,6 +52,11 @@ class Extracted:
     image_jpeg: bytes | None = None  # in memory only
 
 
+def _safe(value: object, limit: int = 200) -> str:
+    """A string taken from inside a file (title, tag, version info) with identifiers and secrets masked."""
+    return redact(str(value)[:limit], configured_names())[0]
+
+
 def _clip(value: str, limit: int = MAX_TEXT_CHARS) -> str:
     return re.sub(r"[ \t]+", " ", value).strip()[:limit]
 
@@ -75,7 +81,7 @@ def _pdf(path: Path) -> Extracted:
         info = doc.metadata or {}
         for key in ("title", "author"):
             if info.get(key):
-                out.meta[f"pdf_{key}"] = str(info[key])[:200]
+                out.meta[f"pdf_{key}"] = _safe(info[key])
         parts: list[str] = []
         for index in range(min(doc.page_count, 5)):
             parts.append(doc[index].get_text())
@@ -133,7 +139,7 @@ def _image(path: Path) -> Extracted:
         exif = image.getexif()
         make, model = exif.get(_EXIF_MAKE), exif.get(_EXIF_MODEL)
         if make or model:
-            out.meta["camera"] = f"{make or ''} {model or ''}".strip()
+            out.meta["camera"] = _safe(f"{make or ''} {model or ''}".strip())
         taken = exif.get_ifd(_EXIF_IFD).get(_EXIF_DATETIME_ORIGINAL) or exif.get(_EXIF_DATETIME)
         if taken:
             out.meta["taken"] = str(taken)
@@ -159,7 +165,7 @@ def _audio(path: Path) -> Extracted:
     for key in ("title", "artist", "album", "genre", "date"):
         values = tags.get(key)
         if values:
-            out.meta[f"tag_{key}"] = str(values[0])[:200]
+            out.meta[f"tag_{key}"] = _safe(values[0])
     return out
 
 
@@ -196,7 +202,7 @@ def _video(path: Path) -> Extracted:
         for key in ("title", "artist", "comment", "encoder"):
             value = container.metadata.get(key)
             if value:
-                out.meta[f"tag_{key}"] = str(value)[:200]
+                out.meta[f"tag_{key}"] = _safe(value)
         if not container.streams.video:
             return out
         stream = container.streams.video[0]
@@ -251,7 +257,7 @@ def _pe(path: Path) -> Extracted:
                     for raw_key, raw_value in table.entries.items():
                         key = raw_key.decode("utf-8", "replace")
                         if key in _VERSION_KEYS:
-                            out.meta[f"version_{key}"] = raw_value.decode("utf-8", "replace")[:200]
+                            out.meta[f"version_{key}"] = _safe(raw_value.decode("utf-8", "replace"))
     finally:
         pe.close()
     return out

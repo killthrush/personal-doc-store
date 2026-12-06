@@ -9,7 +9,7 @@ Python tooling that dedupes, catalogs, classifies, and retrieves a lifetime of p
 - **Catalog is the source of truth** (Postgres). The archive is hash-named: `store/<kind>/<ab>/<sha256>.<ext>`. `kind` is cosmetic and never changes after landing; tags and everything meaningful live in the catalog.
 - **docstore never deletes from a source device or drive.** The user deletes sources manually, only after confirming an entire device's file set is backed up; docstore provides the per-device accounting that makes that confirmation possible (PLAN.md Rev 13). Photo "junk" verdicts only propose; they never delete.
 - **Never delete data without proof.** A source file may be removed only when its hash is in the store AND the store copy is confirmed in the backup. Deletion tools default to dry-run and re-hash immediately before deleting.
-- **Append-only catalog.** Transition `status`; do not delete rows.
+- **Append-only catalog.** Transition `status`; do not delete rows. The one exception is `docstore expunge <sha>` (user-initiated, dry-run by default): it removes every record of a blob whose NAME discloses something, after the user renames the file on disk. It never touches files on disk. Never run it on my own initiative.
 - **Never execute analyzed binaries.** Static analysis only (`pefile`, `lief`, `yara`, ClamAV).
 
 ## Python environment (strict)
@@ -60,10 +60,14 @@ task classify:files -- --limit 100            # local Ollama (taxonomy v2) + rul
 task report:progress                          # classification progress by kind (also: report:summary -- -s malware -s progress)
 task report:summary -- --list                 # aggregates / filenames; --details needs your own terminal (TTY)
 task reconcile:catalog                        # recompute blob sensitivity from human + current-version classifications
-task audit:redaction                          # counts leftover identifiers/names (REDACT_NAMES); --fix scrubs
+task audit:redaction                          # counts leftover identifiers/names (REDACT_NAMES); --fix scrubs; --where lists sha+file+field;
+                                              #   --ack <sha> --field <f> marks a reviewed metadata finding safe (bound to that exact value)
+task expunge:blob -- <sha> [--yes]            # remove every record of one blob (dry run unless --yes); rename the file on disk first
+task names -- show|set|clear <sha> [name]     # canonical restore filename (default: oldest duplicate's name, sanitized)
+task eval:prompt -- -v <variant> --n 20       # compare prompt variants on a local sample (counts only; nothing stored)
 ```
 
-Folder-context rules live in `config/context_rules.toml`; the exclusion/credential policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits) lives in `config/policy.toml`. Planned (added with their code): batch/land/backup tasks.
+Folder-context rules are personal, so they live in Postgres (`task rules -- list|add|import|enable|disable`; format example in `config/context_rules.example.toml`), never in the repo; the exclusion/credential policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits) lives in `config/policy.toml`. Planned (added with their code): batch/land/backup tasks.
 
 ## Testing and verification
 

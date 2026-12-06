@@ -10,10 +10,12 @@ pytestmark = pytest.mark.integration
 
 EXPECTED_TABLES = {
     "alembic_version",
+    "audit_ack",
     "batch",
     "blob",
     "blob_tag",
     "classification",
+    "context_rule",
     "location",
     "machine",
     "path_flag",

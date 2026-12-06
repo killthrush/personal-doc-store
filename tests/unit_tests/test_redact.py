@@ -1,6 +1,6 @@
 import pytest
 
-from docstore.classify import normalize_tags, redact
+from docstore.redact import normalize_tags, redact
 
 
 @pytest.mark.unit

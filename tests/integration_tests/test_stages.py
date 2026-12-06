@@ -235,3 +235,128 @@ def test_refresh_blob_state_touches_only_its_own_blob(migrated_url: str) -> None
         rows = {r[0]: (r[1], r[2]) for r in c.execute(text("SELECT sha256, sensitivity, classified_at FROM blob"))}
     assert rows[mine][0] == "sensitive" and rows[mine][1] is not None
     assert rows[other] == ("none", None)
+
+
+@pytest.mark.integration
+def test_rules_table_round_trip_and_pending_fingerprints(migrated_url: str, tmp_path: Path) -> None:
+    from sqlalchemy.orm import Session
+
+    from docstore.pending import pending_classification
+    from docstore.rules import ContextRule, add_rule, load_rules, set_enabled
+
+    engine = create_engine(migrated_url)
+    first = add_rule(engine, ContextRule("Suno", kind="images", allow=("suno-artwork", "other"), hint="h"), "why")
+    second = add_rule(engine, ContextRule("x", kind="audio", category="podcast", priority=10))
+    assert [rule.id for rule in load_rules(engine)] == [second, first]  # priority order
+    assert load_rules(engine)[1].path_contains == "suno" and load_rules(engine)[1].allow == ("suno-artwork", "other")
+    assert set_enabled(engine, first, False) and [rule.id for rule in load_rules(engine)] == [second]
+    with pytest.raises(ValueError):
+        add_rule(engine, ContextRule("x", allow=("bogus",)))
+
+    path = tmp_path / "doc.txt"
+    path.write_text("hello")
+    index_files(engine, "testbox", [path])
+    with Session(engine) as session:
+        machine = store.machine_id(session, "testbox")
+    sha = engine.connect().execute(text("SELECT sha256 FROM blob")).scalar_one()
+    with engine.begin() as c:
+        _row(c, sha, "ollama", "gemma3:12b", "v2", "writing", False)
+        c.execute(text('UPDATE classification SET raw = \'{"rule_fp": "abc123"}\'::jsonb'))
+    (item,) = pending_classification(engine, machine, "v2", "rules-v2")
+    assert dict(item.done) == {"gemma3:12b": "abc123"}
+
+
+def _blob_with_meta(c, sha: str, meta: str) -> None:  # type: ignore[no-untyped-def]
+    c.execute(
+        text(
+            "INSERT INTO blob (sha256, size_bytes, kind, kind_rules_version, ext, meta) "
+            "VALUES (:s, 1, 'documents', 2, 'pdf', CAST(:m AS jsonb))"
+        ),
+        {"s": sha, "m": meta},
+    )
+
+
+@pytest.mark.integration
+def test_audit_ack_binds_to_value_and_fix_scrubs_metadata(migrated_url: str) -> None:
+    from docstore.audit import acknowledge, meta_findings
+
+    engine = create_engine(migrated_url)
+    sha = "1" * 64
+    with engine.begin() as c:
+        _blob_with_meta(c, sha, '{"pdf_title": "ABCD-1234-EFGH-5678", "pages": 3}')
+    assert [(f[0], f[2], f[3]) for f in meta_findings(engine)] == [(sha, "pdf_title", "key")]
+    totals, _ = audit(engine)
+    assert totals["meta:key"] == 1
+
+    assert acknowledge(engine, sha, "pdf_title", "reviewed")
+    assert not acknowledge(engine, sha, "no_such_field")
+    assert meta_findings(engine) == [] and not audit(engine)[0]
+
+    with engine.begin() as c:  # the value changes: the old acknowledgement no longer applies
+        c.execute(text("""UPDATE blob SET meta = '{"pdf_title": "WXYZ-9876-QRST-5432"}'::jsonb"""))
+    assert len(meta_findings(engine)) == 1
+
+    _, fixed = audit(engine, fix=True)
+    assert fixed == 1
+    assert not audit(engine)[0]
+    with engine.connect() as c:
+        title = c.execute(text("SELECT meta ->> 'pdf_title' FROM blob")).scalar_one()
+    assert title == "[key]"
+
+
+@pytest.mark.integration
+def test_expunge_is_dry_run_by_default_and_removes_only_that_blob(migrated_url: str, tmp_path: Path) -> None:
+    from docstore.audit import acknowledge, expunge
+
+    engine = create_engine(migrated_url)
+    (tmp_path / "a.txt").write_text("alpha content")
+    (tmp_path / "b.txt").write_text("beta content")
+    index_files(engine, "testbox", list_files(tmp_path))
+    with engine.connect() as c:
+        shas = {r[0]: r[1] for r in c.execute(text("SELECT l.name, l.sha256 FROM location l"))}
+    gone, kept = shas["a.txt"], shas["b.txt"]
+    with engine.begin() as c:
+        c.execute(text('UPDATE blob SET meta = \'{"k": "v"}\'::jsonb'))
+        _row(c, gone, "ollama", "gemma3:12b", "v2", "writing", False)
+        _row(c, kept, "ollama", "gemma3:12b", "v2", "writing", False)
+        c.execute(text("INSERT INTO tag (name) VALUES ('shared')"))
+        c.execute(text("INSERT INTO blob_tag (sha256, tag_id, source) SELECT :s, id, 'ollama' FROM tag"), {"s": gone})
+    assert acknowledge(engine, gone, "k")
+
+    counts = expunge(engine, gone)  # dry run
+    assert counts["blob"] == counts["location"] == counts["classification"] == counts["audit_ack"] == 1
+    assert counts["blob_tag"] == 1
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM blob")).scalar_one() == 2
+
+    expunge(engine, gone, execute=True)
+    with engine.connect() as c:
+        assert [r[0] for r in c.execute(text("SELECT sha256 FROM blob"))] == [kept]
+        assert c.execute(text("SELECT count(*) FROM location WHERE sha256 = :s"), {"s": gone}).scalar_one() == 0
+        assert c.execute(text("SELECT count(*) FROM classification WHERE sha256 = :s"), {"s": gone}).scalar_one() == 0
+        assert c.execute(text("SELECT count(*) FROM classification WHERE sha256 = :s"), {"s": kept}).scalar_one() == 1
+        assert c.execute(text("SELECT count(*) FROM tag")).scalar_one() == 1  # shared tag survives
+    assert expunge(engine, "0" * 64)["blob"] == 0  # unknown blob
+
+
+@pytest.mark.integration
+def test_canonical_name_is_oldest_duplicate_with_override(migrated_url: str, tmp_path: Path) -> None:
+    from docstore.names import canonical_name, set_clean_name
+
+    engine = create_engine(migrated_url)
+    newer, older = tmp_path / "newer copy?.pdf", tmp_path / "Original Lease.pdf"
+    for path in (newer, older):
+        path.write_text("identical bytes")
+    os.utime(older, (1_500_000_000, 1_500_000_000))
+    os.utime(newer, (1_700_000_000, 1_700_000_000))
+    index_files(engine, "testbox", [newer, older])
+    with engine.connect() as c:
+        sha = c.execute(text("SELECT sha256 FROM blob")).scalar_one()
+    name, originals = canonical_name(engine, sha)  # type: ignore[misc]
+    assert name == "Original Lease.pdf" and originals == ["Original Lease.pdf", "newer copy?.pdf"]
+
+    assert set_clean_name(engine, sha, "Lease: 2024/final*")
+    assert canonical_name(engine, sha)[0] == "Lease_ 2024_final_.pdf"  # type: ignore[index]  # ext restored
+    assert set_clean_name(engine, sha, None)
+    assert canonical_name(engine, sha)[0] == "Original Lease.pdf"  # type: ignore[index]
+    assert not set_clean_name(engine, "9" * 64, "x") and canonical_name(engine, "9" * 64) is None

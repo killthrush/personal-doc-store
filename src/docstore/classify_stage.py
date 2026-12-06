@@ -48,27 +48,42 @@ class _Outcome:
 
 def _work(item: PendingFile, models: tuple[str, ...], client: ollama.Client, rules: list[ContextRule]) -> _Outcome:
     out = _Outcome(item)
+    rel = relative_path(item.path)
+    rule = match_rule(rules, item.kind, rel)
+    fingerprint = rule.fingerprint if rule else ""
+    # A model is up to date when it already classified this blob under the same rule (or absence of one).
+    todo = [model for model in models if item.done.get(model) != fingerprint]
+    audio_todo = item.kind == "audio" and item.done.get(RULES_MODEL) != fingerprint
+    if not (audio_todo or (item.kind != "audio" and todo)):
+        return out
     if not still_matches(item):
         out.stale = True
         return out
     file_type = detect(item.path)
     extracted = extract(item.path, file_type)
     out.meta = dict(extracted.meta)
-    rel = relative_path(item.path)
-    rule = match_rule(rules, file_type.kind, rel)
     if file_type.kind == "audio":
-        if RULES_MODEL not in item.done_models:
-            out.results.append(classify_audio(extracted.meta, rule))
-        return out
-    has_content = bool(extracted.text or extracted.image_jpeg)
-    if not has_content and not (file_type.kind in _META_ONLY_KINDS and extracted.meta):
-        return out  # nothing for a model to look at
-    context = build_context(item.path, rel)
-    for model in models:
-        if model not in item.done_models:
-            out.results.append(
-                classify(client, model, item.path.name, file_type, extracted, context, rule.hint if rule else None)
-            )
+        out.results.append(classify_audio(extracted.meta, rule))
+    else:
+        has_content = bool(extracted.text or extracted.image_jpeg)
+        if has_content or (file_type.kind in _META_ONLY_KINDS and extracted.meta):
+            context = build_context(item.path, rel)
+            for model in todo:
+                out.results.append(
+                    classify(
+                        client,
+                        model,
+                        item.path.name,
+                        file_type,
+                        extracted,
+                        context,
+                        rule.hint if rule else None,
+                        allowed=rule.allow if rule else None,
+                    )
+                )
+    if rule:
+        for result in out.results:
+            result.raw["rule_fp"] = rule.fingerprint
     return out
 
 
@@ -82,7 +97,7 @@ def classify_pending(
     on_progress: Callable[[ClassifyStats], None] | None = None,
 ) -> ClassifyStats:
     stats = ClassifyStats()
-    rules = load_rules()
+    rules = load_rules(engine)
     items = pending_classification(engine, machine, PROMPT_VERSION, RULES_VERSION)
     items = items[:limit] if limit else items
     stats.pending = len(items)

@@ -1,7 +1,8 @@
 """Work queues derived from catalog state, so every stage is resumable and can lag behind indexing."""
 
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import Engine, text
@@ -16,7 +17,12 @@ class PendingFile:
     path: Path
     size: int
     mtime: float | None
-    done_models: frozenset[str] = frozenset()
+    # model -> fingerprint of the rule that shaped its newest current classification ("" when no rule applied)
+    done: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def done_models(self) -> frozenset[str]:
+        return frozenset(self.done)
 
 
 def still_matches(item: PendingFile) -> bool:
@@ -38,7 +44,7 @@ def _rows(engine: Engine, sql: str, params: dict[str, object]) -> list[PendingFi
             path=Path(os.fsdecode(bytes(row.path_raw))),
             size=int(row.size_bytes),
             mtime=row.mtime.timestamp() if row.mtime else None,
-            done_models=frozenset(getattr(row, "done_models", None) or ()),
+            done=dict(getattr(row, "done", None) or {}),
         )
         for row in rows
     ]
@@ -64,9 +70,12 @@ def pending_classification(
     """Non-empty blobs with a location here, with the models that already classified them at the current version."""
     sql = """
         SELECT DISTINCT ON (l.sha256) l.sha256, b.kind, l.path_raw, l.size_bytes, l.mtime,
-          COALESCE((SELECT array_agg(DISTINCT c.model) FROM classification c
-                    WHERE c.sha256 = l.sha256 AND (c.raw ->> 'error') IS NULL
-                      AND c.prompt_version IN (:prompt_version, :rules_version)), '{}') AS done_models
+          COALESCE((SELECT jsonb_object_agg(t.model, t.fp) FROM (
+                      SELECT DISTINCT ON (c.model) c.model, COALESCE(c.raw ->> 'rule_fp', '') AS fp
+                      FROM classification c
+                      WHERE c.sha256 = l.sha256 AND (c.raw ->> 'error') IS NULL
+                        AND c.prompt_version IN (:prompt_version, :rules_version)
+                      ORDER BY c.model, c.created_at DESC, c.id DESC) t), '{}'::jsonb) AS done
         FROM location l JOIN blob b ON b.sha256 = l.sha256
         WHERE l.machine_id = :machine AND l.size_bytes > 0 AND l.state <> 'excluded'
         ORDER BY l.sha256, l.id

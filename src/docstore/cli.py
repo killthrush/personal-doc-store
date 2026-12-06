@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from docstore import report as reports
 from docstore import store
+from docstore.audit import acknowledge, expunge, meta_findings
 from docstore.audit import audit as run_audit
 from docstore.clam import Scanner
 from docstore.classify import configured_names
@@ -20,13 +21,20 @@ from docstore.db.session import make_engine
 from docstore.filetype import KIND_RULES_VERSION, detect
 from docstore.index import IndexStats, index_files
 from docstore.malware import ScanStats, scan_pending
+from docstore.names import canonical_name, set_clean_name
 from docstore.pending import blobs_needing_retype
 from docstore.policy import load_policy, walk
+from docstore.promptlab import VARIANTS, run_variant, sample_paths
+from docstore.rules import ContextRule, add_rule, load_rules, rules_from_toml, set_enabled
 from docstore.scan import stratified_sample
 
 DEFAULT_ROOT = Path.home() / "Downloads"
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Personal document store tooling.")
+rules_app = typer.Typer(no_args_is_help=True, help="Folder-based classification rules (stored in Postgres).")
+app.add_typer(rules_app, name="rules")
+names_app = typer.Typer(no_args_is_help=True, help="Canonical restore filenames.")
+app.add_typer(names_app, name="names")
 
 
 def _machine_name() -> str:
@@ -201,18 +209,78 @@ def reconcile() -> None:
 
 
 @app.command()
+def promptlab(
+    model: str = "gemma3:12b",
+    variant: Annotated[list[str] | None, typer.Option("--variant", "-v", help="Variant name (repeatable)")] = None,
+    n: Annotated[int, typer.Option(help="Suno-folder images to sample")] = 20,
+    controls: Annotated[int, typer.Option(help="Images from outside suno folders, as false-positive controls")] = 8,
+    seed: int = 1,
+) -> None:
+    """Compare prompt variants on a sample of suno-folder images (counts only; nothing is stored)."""
+    names = variant or list(VARIANTS)
+    unknown = [name for name in names if name not in VARIANTS]
+    if unknown:
+        typer.echo(f"unknown variant(s): {', '.join(unknown)}; choose from {', '.join(VARIANTS)}", err=True)
+        raise typer.Exit(code=2)
+    engine = make_engine()
+    client = _ollama()
+    in_suno = sample_paths(engine, True, n, seed)
+    outside = sample_paths(engine, False, controls, seed)
+    typer.echo(f"{len(in_suno)} suno-folder images, {len(outside)} control images; model {model}")
+    for name in names:
+        spec = VARIANTS[name]
+        suno = run_variant(client, model, spec, in_suno, True)
+        control = run_variant(client, model, spec, outside, False)
+        typer.echo(f"{name}: {spec.note}")
+        typer.echo(f"  suno folder: {dict(suno.most_common())}")
+        typer.echo(f"  controls:    {dict(control.most_common())}")
+
+
+@app.command()
 def flags(per_kind: int = 100) -> None:
     """Follow-up lists: credentials for 1Password, emergency kits, repos, and what was excluded (paths only)."""
     for line in reports.flag_lines(make_engine(), per_kind):
         typer.echo(line)
 
 
+@app.command("expunge")
+def expunge_cmd(
+    sha: Annotated[str, typer.Argument(help="SHA-256 of the blob (e.g. from `audit --where`)")],
+    yes: Annotated[bool, typer.Option("--yes", help="Actually delete (default is a dry run)")] = False,
+) -> None:
+    """Remove every record of one blob (the only deletion docstore does; never touches files on disk).
+
+    Use it when a file's NAME discloses something: rename the file on disk, expunge, then re-index.
+    """
+    counts = expunge(make_engine(), sha, execute=yes)
+    if not counts["blob"]:
+        typer.echo("no such blob", err=True)
+        raise typer.Exit(code=1)
+    verb = "deleted" if yes else "would delete"
+    typer.echo(f"{verb}: " + ", ".join(f"{table} {n}" for table, n in counts.items()))
+    if not yes:
+        typer.echo("dry run; add --yes to delete. Rename the file on disk first, or re-indexing will add it back.")
+
+
 @app.command()
 def audit(
     names: Annotated[str | None, typer.Option(help="Comma-separated name tokens (default: env REDACT_NAMES)")] = None,
-    fix: Annotated[bool, typer.Option(help="Scrub classification titles/summaries in place")] = False,
+    fix: Annotated[bool, typer.Option(help="Scrub titles, summaries and metadata strings in place")] = False,
+    where: Annotated[bool, typer.Option(help="Show the file and metadata field of each finding (no values)")] = False,
+    ack: Annotated[str | None, typer.Option(help="SHA-256 of a blob whose metadata finding you reviewed")] = None,
+    field: Annotated[str | None, typer.Option(help="With --ack: the metadata field (e.g. pdf_title)")] = None,
+    note: Annotated[str | None, typer.Option(help="With --ack: why it is safe")] = None,
 ) -> None:
     """Count leftover identifiers/names in stored text. Prints counts only, never the matches."""
+    if ack or field:
+        if not (ack and field):
+            typer.echo("--ack and --field go together", err=True)
+            raise typer.Exit(code=2)
+        if not acknowledge(make_engine(), ack, field, note):
+            typer.echo("no such blob or metadata field", err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f"acknowledged meta.{field} on {ack[:12]}... (applies to the current value only)")
+        return
     tokens = tuple(part.strip() for part in names.split(",") if part.strip()) if names else configured_names()
     totals, fixed = run_audit(make_engine(), tokens, fix=fix)
     if not totals:
@@ -221,6 +289,110 @@ def audit(
         typer.echo(f"{key}: {n}")
     if fix:
         typer.echo(f"scrubbed rows: {fixed}")
+    if where:
+        for sha, name, field, label, n in meta_findings(make_engine(), tokens):
+            typer.echo(f"  {sha}  {name}  meta.{field}  [{label}]  x{n}")
+
+
+@rules_app.command("list")
+def rules_list() -> None:
+    """Show enabled rules in the order they are evaluated."""
+    rules = load_rules(make_engine())
+    if not rules:
+        typer.echo("no rules")
+    for r in rules:
+        parts = [f"#{r.id}", f"prio {r.priority}", f"folder~'{r.path_contains}'", f"kind={r.kind or '*'}"]
+        if r.category:
+            parts.append(f"force={r.category}")
+        if r.allow:
+            parts.append("allow=" + ",".join(r.allow))
+        if r.hint:
+            parts.append(f"hint={r.hint[:50]}{'...' if len(r.hint) > 50 else ''}")
+        parts.append(f"fp={r.fingerprint}")
+        typer.echo("  ".join(parts))
+
+
+@rules_app.command("add")
+def rules_add(
+    path_contains: Annotated[str, typer.Argument(help="Text matched against folder names (case-insensitive)")],
+    kind: Annotated[str | None, typer.Option(help="Only files of this kind (images, audio, ...)")] = None,
+    category: Annotated[str | None, typer.Option(help="Forced category (audio only: no model runs)")] = None,
+    allow: Annotated[str | None, typer.Option(help="Comma-separated categories the model may choose from")] = None,
+    hint: Annotated[str | None, typer.Option(help="Folder-context hint shown to the model")] = None,
+    priority: int = 100,
+    note: Annotated[str | None, typer.Option(help="Why this rule exists")] = None,
+) -> None:
+    """Add a rule. Files it matches are re-queued by the next `classify`."""
+    rule = ContextRule(
+        path_contains=path_contains.strip().lower(),
+        kind=kind,
+        category=category,
+        hint=hint,
+        allow=tuple(part.strip() for part in allow.split(",") if part.strip()) if allow else None,
+        priority=priority,
+    )
+    try:
+        rule_id = add_rule(make_engine(), rule, note)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    typer.echo(f"added rule #{rule_id} (fp {rule.fingerprint})")
+
+
+@rules_app.command("import")
+def rules_import(file: Path) -> None:
+    """Import rules from a local TOML file (keep it out of version control). See config/context_rules.example.toml."""
+    try:
+        rules = rules_from_toml(file)
+    except (ValueError, KeyError, OSError) as error:
+        typer.echo(f"cannot import: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    engine = make_engine()
+    for rule in rules:
+        typer.echo(f"added rule #{add_rule(engine, rule, f'imported from {file.name}')} (fp {rule.fingerprint})")
+
+
+@rules_app.command("enable")
+def rules_enable(rule_id: int) -> None:
+    """Enable a rule."""
+    typer.echo("enabled" if set_enabled(make_engine(), rule_id, True) else "no such rule")
+
+
+@rules_app.command("disable")
+def rules_disable(rule_id: int) -> None:
+    """Disable a rule (it is kept, so it can be re-enabled)."""
+    typer.echo("disabled" if set_enabled(make_engine(), rule_id, False) else "no such rule")
+
+
+@names_app.command("show")
+def names_show(sha: str) -> None:
+    """Show the name a restore would use, and every original name (oldest first)."""
+    result = canonical_name(make_engine(), sha)
+    if result is None:
+        typer.echo("no such blob", err=True)
+        raise typer.Exit(code=1)
+    name, originals = result
+    typer.echo(f"restore name: {name}")
+    for original in originals:
+        typer.echo(f"  original: {original}")
+
+
+@names_app.command("set")
+def names_set(sha: str, name: str) -> None:
+    """Set the canonical restore name for a blob (sanitized for Windows/FAT32)."""
+    if not set_clean_name(make_engine(), sha, name):
+        typer.echo("no such blob", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("set; run `names show` to see the result")
+
+
+@names_app.command("clear")
+def names_clear(sha: str) -> None:
+    """Remove the override; restores use the oldest original name again."""
+    if not set_clean_name(make_engine(), sha, None):
+        typer.echo("no such blob", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("cleared")
 
 
 if __name__ == "__main__":

@@ -171,6 +171,34 @@ tasks:
       - .venv/bin/docstore reconcile {{.CLI_ARGS}}
     silent: false
 
+  "eval:prompt":
+    desc: "Compare prompt variants on a local image sample (counts only, nothing stored): task eval:prompt -- -v baseline -v strong-hint --n 20"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore promptlab {{.CLI_ARGS}}
+    silent: false
+
+  "rules":
+    desc: "Manage folder-based classification rules in Postgres: task rules -- list | add <folder> ... | import <file> | enable/disable <id>"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore rules {{.CLI_ARGS}}
+    silent: false
+
+  "expunge:blob":
+    desc: "Remove every record of one blob (dry run unless --yes): task expunge:blob -- <sha256> [--yes]. Rename the file on disk first."
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore expunge {{.CLI_ARGS}}
+    silent: false
+
+  "names":
+    desc: "Canonical restore filenames: task names -- show <sha> | set <sha> <name> | clear <sha>"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore names {{.CLI_ARGS}}
+    silent: false
+
   "audit:redaction":
     desc: "Count leftover identifiers/names in stored text (counts only); --fix to scrub"
     dir: "{{.USER_WORKING_DIR}}"

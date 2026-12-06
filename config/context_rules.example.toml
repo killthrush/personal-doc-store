@@ -1,0 +1,18 @@
+# EXAMPLE ONLY. Real rules are personal and live in the Postgres `context_rule` table, not in this repo.
+# Seed or change them with:  task rules -- add <folder> ...   or   task rules -- import my-rules.local.toml
+# (*.local.toml files are git-ignored). Rules match a DIRECTORY name containing `path_contains`
+# (case-insensitive) for files of `kind`; lowest `priority` then lowest id wins.
+#   hint:     text shown to the model as folder context (the model still decides)
+#   allow:    the model may only choose among these categories (the schema enum is narrowed for that call)
+#   category: forced category, for audio only (audio is classified by rules, no model)
+
+[[rule]]
+path_contains = "podcasts"
+kind = "audio"
+category = "podcast"
+
+[[rule]]
+path_contains = "receipts"
+kind = "images"
+allow = ["receipt", "screenshot", "other"]
+hint = "Images in this folder are usually photos or scans of receipts."

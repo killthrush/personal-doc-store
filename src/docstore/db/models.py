@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     MetaData,
     Text,
@@ -21,7 +22,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 KINDS = ("documents", "images", "video", "audio", "binaries", "archives", "other")
@@ -101,6 +102,7 @@ class Blob(Base):
     kind: Mapped[str] = mapped_column(server_default="other")
     kind_rules_version: Mapped[int | None]
     ext: Mapped[str | None]
+    clean_name: Mapped[str | None]  # user-chosen canonical restore filename; default is the oldest location's name
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     sensitivity: Mapped[str] = mapped_column(server_default="unknown")
     batch_id: Mapped[int | None] = mapped_column(ForeignKey("batch.id"))
@@ -217,3 +219,41 @@ class PathFlag(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger, server_default="0")
     file_count: Mapped[int] = mapped_column(BigInteger, server_default="1")
     seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class ContextRuleRow(Base):
+    """User-defined classification rules keyed on folder names. Lives in the database, not the repo (it is personal
+    configuration). Mutable configuration, unlike the catalog: edit or disable rules; each classification records the
+    fingerprint of the rule that shaped it, so changing a rule re-queues only the files it matches."""
+
+    __tablename__ = "context_rule"
+    __table_args__ = (
+        CheckConstraint("path_contains = lower(path_contains) AND path_contains <> ''", name="path_lower"),
+        CheckConstraint("kind IS NULL OR " + _in("kind", KINDS), name="kind"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    priority: Mapped[int] = mapped_column(Integer, server_default="100")  # lower runs first; first match wins
+    path_contains: Mapped[str]
+    kind: Mapped[str | None]
+    category: Mapped[str | None]  # forced category (audio only: no model runs for audio)
+    allow: Mapped[list[str] | None] = mapped_column(ARRAY(Text))  # model may only choose among these
+    hint: Mapped[str | None]  # shown to the model as a folder-context hint
+    note: Mapped[str | None]
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class AuditAck(Base):
+    """A reviewed audit finding the user marked safe. Bound to a digest of the exact value reviewed (not the value),
+    so the finding returns if the value ever changes."""
+
+    __tablename__ = "audit_ack"
+    __table_args__ = (UniqueConstraint("sha256", "field", "value_digest", name="uq_audit_ack"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    sha256: Mapped[str] = mapped_column(ForeignKey("blob.sha256"))
+    field: Mapped[str]  # blob.meta key
+    value_digest: Mapped[str]
+    note: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

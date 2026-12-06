@@ -3,28 +3,54 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from docstore.classify import CATEGORIES, SYSTEM_PROMPT, classify_audio, redact, redact_counts
+from docstore.classify import CATEGORIES, SYSTEM_PROMPT, classify_audio
 from docstore.cli import app
 from docstore.context import build_context, clear_cache
-from docstore.rules import ContextRule, load_rules, match_rule
+from docstore.redact import redact, redact_counts
+from docstore.rules import ContextRule, match_rule, rules_from_toml, validate
+
+SUNO_AUDIO = ContextRule("suno", kind="audio", category="suno-music")
+SUNO_IMAGES = ContextRule("suno", kind="images", allow=("suno-artwork", "screenshot"), hint="cover art")
 
 
 @pytest.mark.unit
-def test_default_rules_force_suno_audio_only() -> None:
-    rules = load_rules()
-    audio = match_rule(rules, "audio", "Downloads/Suno Songs/track.wav")
-    assert audio is not None and audio.category == "suno-music"
-    image = match_rule(rules, "images", "Downloads/suno/cover.png")
-    assert image is not None and image.category is None and image.hint
+def test_match_rule_by_directory_kind_and_priority() -> None:
+    rules = [SUNO_AUDIO, SUNO_IMAGES]
+    assert match_rule(rules, "audio", "Downloads/Suno Songs/track.wav") == SUNO_AUDIO
+    assert match_rule(rules, "images", "Downloads/suno/cover.png") == SUNO_IMAGES
     assert match_rule(rules, "audio", "Downloads/music/track.wav") is None
     assert match_rule(rules, "audio", "Downloads/suno") is None  # a file named suno is not in a suno folder
+    first, second = ContextRule("a", category="x"), ContextRule("a", category="y")
+    assert match_rule([first, second], "audio", "a/f.wav") == first
 
 
 @pytest.mark.unit
-def test_rule_kind_filter_and_first_match_wins() -> None:
-    rules = [ContextRule("a", kind="audio", category="x"), ContextRule("a", category="y")]
-    assert match_rule(rules, "audio", "a/f.wav") == rules[0]
-    assert match_rule(rules, "images", "a/f.png") == rules[1]
+def test_fingerprint_tracks_behavior_not_location() -> None:
+    base = ContextRule("suno", allow=("a", "b"), hint="h")
+    assert base.fingerprint == ContextRule("elsewhere", kind="images", allow=("b", "a"), hint="h").fingerprint
+    assert base.fingerprint != ContextRule("suno", allow=("a",), hint="h").fingerprint
+    assert base.fingerprint != ContextRule("suno", allow=("a", "b"), hint="other").fingerprint
+
+
+@pytest.mark.unit
+def test_validate_rejects_typos_and_empty_rules() -> None:
+    validate(SUNO_IMAGES)
+    for bad in (
+        ContextRule("x", allow=("not-a-category",)),
+        ContextRule("x", category="nope"),
+        ContextRule("x", kind="pictures", hint="h"),
+        ContextRule("x"),
+        ContextRule("  ", hint="h"),
+    ):
+        with pytest.raises(ValueError):
+            validate(bad)
+
+
+@pytest.mark.unit
+def test_example_rules_file_parses_and_is_valid() -> None:
+    example = Path(__file__).resolve().parents[2] / "config" / "context_rules.example.toml"
+    rules = rules_from_toml(example)
+    assert rules and rules[1].allow == ("receipt", "screenshot", "other")
 
 
 @pytest.mark.unit
@@ -81,3 +107,69 @@ def test_report_rejects_unknown_section(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(cli, "make_engine", lambda: None)
     result = CliRunner().invoke(app, ["report", "--section", "nope"])
     assert result.exit_code == 2
+
+
+class _Chat:
+    """Stub Ollama client: records the schema it was given and returns a fixed category."""
+
+    def __init__(self, category: str) -> None:
+        self.category = category
+        self.formats: list[dict] = []  # type: ignore[type-arg]
+        self.calls = 0
+
+    def chat(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        self.formats.append(kwargs["format"])
+        answer = {
+            "category": self.category,
+            "title": "t",
+            "summary": "s",
+            "tags": [],
+            "sensitive": False,
+            "confidence": 0.9,
+        }
+        return {"message": {"content": __import__("json").dumps(answer)}}
+
+
+@pytest.mark.unit
+def test_allowed_categories_narrow_the_schema_and_are_enforced() -> None:
+    from docstore.classify import SCHEMA, classify
+    from docstore.extract import Extracted
+    from docstore.filetype import FileType
+
+    file_type, extracted = FileType("image/png", "images", "png"), Extracted(text="x")
+    allowed = ("suno-artwork", "screenshot")
+    ok = _Chat("suno-artwork")
+    result = classify(ok, "m", "a.png", file_type, extracted, allowed=allowed)  # type: ignore[arg-type]
+    assert result.category == "suno-artwork"
+    assert ok.formats[0]["properties"]["category"]["enum"] == list(allowed)
+    assert len(SCHEMA["properties"]["category"]["enum"]) > 2  # the shared schema is not mutated
+    rogue = _Chat("artwork")  # a model answer outside the allowed set is rejected, not stored
+    result = classify(rogue, "m", "a.png", file_type, extracted, allowed=allowed)  # type: ignore[arg-type]
+    assert result.category is None and result.raw == {"error": "ValueError"}
+
+
+@pytest.mark.unit
+def test_stage_requeues_only_when_rule_fingerprint_changes(tmp_path: Path) -> None:
+    from docstore.classify_stage import _work
+    from docstore.pending import PendingFile
+
+    path = tmp_path / "suno" / "cover.txt"
+    path.parent.mkdir()
+    path.write_text("some text")
+    stat = path.stat()
+    rule = ContextRule("suno", kind="documents", allow=("writing", "other"))
+    client = _Chat("writing")
+
+    def item(done: dict[str, str]) -> PendingFile:
+        return PendingFile("a" * 64, "documents", path, stat.st_size, stat.st_mtime, done)
+
+    # rule applies but the stored classification predates it (fingerprint "") -> redo, and record the new fingerprint
+    outcome = _work(item({"gemma3:12b": ""}), ("gemma3:12b",), client, [rule])  # type: ignore[arg-type]
+    assert len(outcome.results) == 1 and outcome.results[0].raw["rule_fp"] == rule.fingerprint
+    # stored under the same rule -> nothing to do, and the file is not even read
+    outcome = _work(item({"gemma3:12b": rule.fingerprint}), ("gemma3:12b",), client, [rule])  # type: ignore[arg-type]
+    assert outcome.results == [] and client.calls == 1
+    # rule removed -> stored fingerprint no longer matches "" -> redo
+    outcome = _work(item({"gemma3:12b": rule.fingerprint}), ("gemma3:12b",), client, [])  # type: ignore[arg-type]
+    assert len(outcome.results) == 1
