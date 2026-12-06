@@ -10,8 +10,8 @@ import typer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from docstore import policy_rules, store
 from docstore import report as reports
-from docstore import store
 from docstore.audit import acknowledge, expunge, meta_findings
 from docstore.audit import audit as run_audit
 from docstore.clam import Scanner
@@ -23,7 +23,7 @@ from docstore.index import IndexStats, index_files
 from docstore.malware import ScanStats, scan_pending
 from docstore.names import canonical_name, set_clean_name
 from docstore.pending import blobs_needing_retype
-from docstore.policy import load_policy, walk
+from docstore.policy import SECTIONS, load_policy, walk
 from docstore.promptlab import VARIANTS, run_variant, sample_paths
 from docstore.rules import ContextRule, add_rule, load_rules, rules_from_toml, set_enabled
 from docstore.scan import stratified_sample
@@ -33,6 +33,8 @@ DEFAULT_ROOT = Path.home() / "Downloads"
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Personal document store tooling.")
 rules_app = typer.Typer(no_args_is_help=True, help="Folder-based classification rules (stored in Postgres).")
 app.add_typer(rules_app, name="rules")
+policy_app = typer.Typer(no_args_is_help=True, help="Personal index-policy rules (stored in Postgres).")
+app.add_typer(policy_app, name="policy")
 names_app = typer.Typer(no_args_is_help=True, help="Canonical restore filenames.")
 app.add_typer(names_app, name="names")
 
@@ -63,7 +65,11 @@ def index(
 ) -> None:
     """Hash and catalog files (parallel, incremental)."""
     root = root.expanduser().resolve()
-    walked = walk(root, load_policy())
+    engine = make_engine()
+    if not policy_rules.has_rules(engine):
+        typer.echo("no policy rules, so nothing would be kept out: add rules (`task policy -- add|import`)", err=True)
+        raise typer.Exit(code=2)
+    walked = walk(root, load_policy(policy_rules.load_extra(engine)))
     files = walked.files
     if limit:
         files = stratified_sample(files, root, limit, seed)
@@ -81,7 +87,6 @@ def index(
             if flag.kind in ("credential", "emergency_kit", "repo"):
                 typer.echo(f"  [{flag.kind}] {flag.path}")
         return
-    engine = make_engine()
     machine = _machine(engine)
     with Session(engine) as session:
         marked = 0
@@ -362,6 +367,62 @@ def rules_enable(rule_id: int) -> None:
 def rules_disable(rule_id: int) -> None:
     """Disable a rule (it is kept, so it can be re-enabled)."""
     typer.echo("disabled" if set_enabled(make_engine(), rule_id, False) else "no such rule")
+
+
+@policy_app.command("list")
+def policy_list(section: Annotated[str | None, typer.Option(help="Only this section")] = None) -> None:
+    """Show the policy rules by section (the table is the whole policy)."""
+    rows = [row for row in policy_rules.list_rules(make_engine()) if section in (None, row[1])]
+    if not rows:
+        typer.echo("no policy rules: indexing is refused until rules are added (`policy add|import` or a SQL file)")
+    current = None
+    for rule_id, rule_section, value, enabled, note in rows:
+        if rule_section != current:
+            current = rule_section
+            typer.echo(f"{rule_section}:")
+        status = "" if enabled else "  [disabled]"
+        typer.echo(f"  #{rule_id}  {value}{status}" + (f"  # {note}" if note and note != "default" else ""))
+
+
+@policy_app.command("add")
+def policy_add(
+    section: Annotated[str, typer.Argument(help="One of: " + ", ".join(SECTIONS))],
+    value: Annotated[str, typer.Argument(help="Name, extension, glob or path pattern (case-insensitive)")],
+    note: Annotated[str | None, typer.Option(help="Why this rule exists")] = None,
+) -> None:
+    """Add a rule, e.g. `policy add include_paths '*/my games/*'`. Applies at the next index of a folder."""
+    try:
+        rule_id = policy_rules.add_rule(make_engine(), section, value, note)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    typer.echo(f"added rule #{rule_id}" if rule_id else "rule already exists")
+
+
+@policy_app.command("import")
+def policy_import(file: Path) -> None:
+    """Import rules from a local TOML file (keep it out of version control). See config/policy_rules.example.toml."""
+    try:
+        pairs = policy_rules.rules_from_toml(file)
+    except (ValueError, TypeError, OSError) as error:
+        typer.echo(f"cannot import: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    engine = make_engine()
+    note = f"imported from {file.name}"
+    added = sum(1 for section, value in pairs if policy_rules.add_rule(engine, section, value, note))
+    typer.echo(f"added {added} rules ({len(pairs) - added} already present)")
+
+
+@policy_app.command("enable")
+def policy_enable(rule_id: int) -> None:
+    """Enable a rule."""
+    typer.echo("enabled" if policy_rules.set_enabled(make_engine(), rule_id, True) else "no such rule")
+
+
+@policy_app.command("disable")
+def policy_disable(rule_id: int) -> None:
+    """Disable a rule (kept, so it can be re-enabled)."""
+    typer.echo("disabled" if policy_rules.set_enabled(make_engine(), rule_id, False) else "no such rule")
 
 
 @names_app.command("show")

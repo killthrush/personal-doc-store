@@ -1,0 +1,14 @@
+# Example personal policy rules for `task policy -- import <file>`. Keep your real file out of version control
+# (name it *.local.toml). Sections are listed in src/docstore/policy.py (SECTIONS); each is a list of values.
+# Values are case-insensitive. Include patterns are globs on the lowercased absolute path ("/" separators, "*" spans
+# folders); they rescue paths from exclusions (dotfiles, app/cache dirs, log globs) but never from credential or repo flags.
+
+include_paths = [
+  "*/my games/*",                     # game saves kept even if a parent folder is excluded
+  "*/appdata/*/saved games/*",        # an excluded folder is entered when a pattern names it
+]
+exclude_dir_names = ["isos"]          # extra folder names to keep out of backups
+cred_name_contains = ["wallet seed"]  # extra file-name fragments flagged for 1Password
+
+# Content patterns: "label[@ext,ext]=regex" (case-sensitive, on the file's first bytes). Flagged as "content:<label>".
+content_patterns = ["wallet-seed=WALLETSEED-[0-9]+"]

@@ -169,6 +169,25 @@ def _audio(path: Path) -> Extracted:
     return out
 
 
+def _epub(path: Path) -> Extracted:
+    """Title/author/language from the OPF package plus the start of the first chapters."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        container = _read_member(archive, "META-INF/container.xml") if "META-INF/container.xml" in names else ""
+        match = re.search(r'full-path="([^"]+)"', container)
+        opf = _read_member(archive, match.group(1)) if match and match.group(1) in names else ""
+        chapters = sorted(n for n in names if n.lower().endswith((".xhtml", ".html", ".htm")))
+        parts = [_read_member(archive, name) for name in chapters[:3]]
+    out = Extracted(meta={"format": "epub", "chapters": len(chapters)})
+    for key, tag in (("title", "dc:title"), ("author", "dc:creator"), ("language", "dc:language")):
+        found = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", opf, flags=re.S)
+        if found:
+            out.meta[f"book_{key}"] = _safe(html.unescape(found.group(1)))
+    body = html.unescape(re.sub(r"<[^>]+>", " ", " ".join(parts)))
+    out.text = _clip(body) or None
+    return out
+
+
 def _zip(path: Path) -> Extracted:
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -326,8 +345,10 @@ def extract(path: Path, file_type: FileType) -> Extracted:
             return _binary(path, file_type)
         if mime in _TEXT_MIMES or ext in _TEXT_EXTS or mime == "application/vnd.apple.mpegurl":
             return _text_file(path)
-        if file_type.kind == "archives" and mime == "application/zip":
+        if mime == "application/epub+zip":
+            return _epub(path)
+        if mime == "application/zip":  # includes zips with game/app extensions (.sav, .jar, ...)
             return _zip(path)
     except Exception as error:  # noqa: BLE001 - extraction must never abort a run; record the type only
         return Extracted(meta={"extract_error": type(error).__name__})
-    return Extracted()
+    return Extracted(meta={"format": ext or mime or "unknown"})  # nothing to read: filename and folder context only

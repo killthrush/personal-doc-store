@@ -185,6 +185,13 @@ tasks:
       - .venv/bin/docstore rules {{.CLI_ARGS}}
     silent: false
 
+  "policy":
+    desc: "Manage personal index-policy rules in Postgres (credentials, exclusions, include overrides): task policy -- list | add <section> <value> | import <file> | enable/disable <id>"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore policy {{.CLI_ARGS}}
+    silent: false
+
   "expunge:blob":
     desc: "Remove every record of one blob (dry run unless --yes): task expunge:blob -- <sha256> [--yes]. Rename the file on disk first."
     dir: "{{.USER_WORKING_DIR}}"

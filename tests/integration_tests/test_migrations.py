@@ -19,6 +19,7 @@ EXPECTED_TABLES = {
     "location",
     "machine",
     "path_flag",
+    "policy_rule",
     "scan_result",
     "tag",
 }

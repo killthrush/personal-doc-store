@@ -24,8 +24,6 @@ from docstore.pending import PendingFile, pending_classification, still_matches
 from docstore.rules import ContextRule, load_rules, match_rule
 
 DEFAULT_MODELS = ("gemma3:12b",)
-# Kinds the model may classify from metadata, filename and folder context alone (e.g. an installer).
-_META_ONLY_KINDS = ("binaries", "video", "archives", "other")
 
 
 @dataclass
@@ -65,8 +63,8 @@ def _work(item: PendingFile, models: tuple[str, ...], client: ollama.Client, rul
     if file_type.kind == "audio":
         out.results.append(classify_audio(extracted.meta, rule))
     else:
-        has_content = bool(extracted.text or extracted.image_jpeg)
-        if has_content or (file_type.kind in _META_ONLY_KINDS and extracted.meta):
+        # With no text or image, metadata plus filename and folder context is still enough to classify from.
+        if extracted.text or extracted.image_jpeg or extracted.meta:
             context = build_context(item.path, rel)
             for model in todo:
                 out.results.append(

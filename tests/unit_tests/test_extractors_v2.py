@@ -150,23 +150,59 @@ def test_stage_classifies_binary_from_metadata_only(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.unit
-def test_stage_skips_file_with_nothing_to_show(tmp_path: Path) -> None:
+def test_stage_classifies_unreadable_file_from_name_and_context(tmp_path: Path) -> None:
     path = tmp_path / "mystery.weird"
     path.write_bytes(bytes(range(256)) * 4)
     stat = path.stat()
     item = PendingFile("b" * 64, "other", path, stat.st_size, stat.st_mtime)
-    outcome = _work(item, ("gemma3:12b",), _StubClient(), [])  # type: ignore[arg-type]
-    assert outcome.results == [] and not outcome.stale
+    client = _StubClient()
+    outcome = _work(item, ("gemma3:12b",), client, [])  # type: ignore[arg-type]
+    assert len(outcome.results) == 1 and not outcome.stale
+    prompt = client.messages[0][1]["content"]
+    assert "mystery.weird" in prompt and "Content excerpt" not in prompt
 
 
 @pytest.mark.unit
-def test_xlsx_value_cells_are_read_when_no_strings(tmp_path: Path) -> None:
-    path = tmp_path / "values.xlsx"
+def test_zip_with_unusual_extension_lists_members(tmp_path: Path) -> None:
+    path = tmp_path / "campaign.sav"
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr("xl/workbook.xml", "<workbook><sheets><sheet name='a'/></sheets></workbook>")
-        sheet = "<sheetData><c t='str'><v>Deposit</v></c><c><v>42</v></c></sheetData>"
-        archive.writestr("xl/worksheets/sheet1.xml", sheet)
-    sheet_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    result = extract(path, FileType(sheet_mime, "documents", "xlsx"))
-    assert result.text is not None and "Deposit" in result.text and "42" in result.text
+        archive.writestr("meta.txt", "x")
+        archive.writestr("gamestate", "y")
+    result = extract(path, FileType("application/zip", "other", "zip"))
+    assert result.meta["members"] == 2 and result.text and "gamestate" in result.text
+
+
+@pytest.mark.unit
+def test_epub_extracts_book_metadata_and_first_chapter(tmp_path: Path) -> None:
+    path = tmp_path / "book.epub"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/container.xml", '<container><rootfile full-path="OEBPS/content.opf"/></container>')
+        archive.writestr(
+            "OEBPS/content.opf",
+            "<package><metadata><dc:title>A Field Guide</dc:title><dc:creator>Someone</dc:creator>"
+            "<dc:language>en</dc:language></metadata></package>",
+        )
+        archive.writestr("OEBPS/ch1.xhtml", "<html><body><p>Chapter one begins here.</p></body></html>")
+    result = extract(path, FileType("application/epub+zip", "documents", "epub"))
+    assert result.meta["book_title"] == "A Field Guide" and result.meta["book_language"] == "en"
+    assert result.text and "Chapter one begins" in result.text
+
+
+@pytest.mark.unit
+def test_epub_and_mobi_are_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "book.epub"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+    monkeypatch.setattr(filetype, "_magic", lambda _p: ("application/zip", "zip"))
+    assert (detect(path).kind, detect(path).ext) == ("documents", "epub")
+    assert filetype.kind_for("application/x-mobipocket-ebook", "mobi") == "documents"
+    other = tmp_path / "saves.sav"
+    other.write_bytes(b"x")
+    assert detect(other).kind == "other"  # a generic zip with a game extension stays "other" (but gets a listing)
+
+
+@pytest.mark.unit
+def test_unknown_types_get_a_format_fallback(tmp_path: Path) -> None:
+    path = tmp_path / "data.sqlite"
+    path.write_bytes(b"SQLite format 3\x00" + bytes(64))
+    assert extract(path, FileType(None, "other", "sqlite")).meta == {"format": "sqlite"}

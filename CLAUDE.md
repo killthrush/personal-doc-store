@@ -45,7 +45,7 @@ task revision:db -- "message"   # autogenerate a migration from src/docstore/db/
 task shell:db          # pgcli on DATABASE_URL
 ```
 
-Schema lives in `src/docstore/db/models.py` (blob, location, machine, batch, classification, tag, blob_tag, scan_result); change it by editing the models, running `task revision:db`, and reviewing the generated file in `migrations/versions/`. `test_models_match_migrations` fails if they drift.
+Schema lives in `src/docstore/db/models.py` (blob, location, machine, batch, classification, tag, blob_tag, scan_result, path_flag, context_rule, policy_rule, audit_ack); change it by editing the models, running `task revision:db`, and reviewing the generated file in `migrations/versions/`. `test_models_match_migrations` fails if they drift.
 
 Pipeline stages (each resumable, works off catalog state; `-- ARGS` go to the `docstore` CLI):
 
@@ -63,11 +63,12 @@ task reconcile:catalog                        # recompute blob sensitivity from 
 task audit:redaction                          # counts leftover identifiers/names (REDACT_NAMES); --fix scrubs; --where lists sha+file+field;
                                               #   --ack <sha> --field <f> marks a reviewed metadata finding safe (bound to that exact value)
 task expunge:blob -- <sha> [--yes]            # remove every record of one blob (dry run unless --yes); rename the file on disk first
+task policy -- list|add|import|enable|disable   # personal index-policy rules in Postgres (extra credential/exclusion rules, include overrides such as game saves)
 task names -- show|set|clear <sha> [name]     # canonical restore filename (default: oldest duplicate's name, sanitized)
 task eval:prompt -- -v <variant> --n 20       # compare prompt variants on a local sample (counts only; nothing stored)
 ```
 
-Folder-context rules are personal, so they live in Postgres (`task rules -- list|add|import|enable|disable`; format example in `config/context_rules.example.toml`), never in the repo; the exclusion/credential policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits) lives in `config/policy.toml`. Planned (added with their code): batch/land/backup tasks.
+Folder-context rules are personal, so they live in Postgres (`task rules -- list|add|import|enable|disable`; format example in `config/context_rules.example.toml`), never in the repo; the index policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits, key/token content patterns, include overrides) is rules in Postgres, the only copy used at run time (`task policy -- list|add|import|enable|disable`; `config/policy_rules.example.toml` shows the import format; any bulk seeding is a SQL file; indexing refuses to run on an empty table). Code keeps only the algorithm: precedence, no symlinks, credentials/repos never rescued by include rules, the OpenPGP packet parser. Planned (added with their code): batch/land/backup tasks.
 
 ## Testing and verification
 

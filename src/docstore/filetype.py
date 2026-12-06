@@ -11,13 +11,14 @@ from pathlib import Path
 
 import puremagic
 
-KIND_RULES_VERSION = 2
+KIND_RULES_VERSION = 3
 
 _DOCUMENT_MIMES = {
     "application/pdf",
     "application/rtf",
     "text/rtf",
     "application/epub+zip",
+    "application/x-mobipocket-ebook",
     "application/msword",
     "application/vnd.ms-excel",
     "application/vnd.ms-powerpoint",
@@ -135,6 +136,8 @@ def detect(path: Path) -> FileType:
         if refined:
             magic_ext = None  # the magic extension ("zip", "xlsb", ...) names the wrong format; keep the original
             mime = refined
+    if mime == "application/zip" and original_ext == "epub":
+        mime, magic_ext = "application/epub+zip", None
     if mime in (None, "text/plain") and original_ext in _TEXT_EXT_MIMES:
         mime = _TEXT_EXT_MIMES[original_ext]
     kind = kind_for(mime, original_ext)

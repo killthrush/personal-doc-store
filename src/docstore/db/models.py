@@ -25,6 +25,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from docstore.policy import SECTIONS as POLICY_SECTIONS
+
 KINDS = ("documents", "images", "video", "audio", "binaries", "archives", "other")
 SENSITIVITY = ("unknown", "none", "sensitive")
 LOCATION_STATES = (
@@ -239,6 +241,26 @@ class ContextRuleRow(Base):
     category: Mapped[str | None]  # forced category (audio only: no model runs for audio)
     allow: Mapped[list[str] | None] = mapped_column(ARRAY(Text))  # model may only choose among these
     hint: Mapped[str | None]  # shown to the model as a folder-context hint
+    note: Mapped[str | None]
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class PolicyRuleRow(Base):
+    """Personal index-policy rules (extra credential names, exclusions, include overrides such as game-save folders).
+    The only copy of the policy used at run time (config/policy.seed.toml just seeds it). Mutable configuration:
+    disable rather than delete. Changes apply the next time a folder is indexed."""
+
+    __tablename__ = "policy_rule"
+    __table_args__ = (
+        CheckConstraint(_in("section", tuple(POLICY_SECTIONS)), name="section"),
+        CheckConstraint("(section = 'content_patterns' OR value = lower(value)) AND value <> ''", name="value_lower"),
+        UniqueConstraint("section", "value", name="uq_policy_rule"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    section: Mapped[str]
+    value: Mapped[str]
     note: Mapped[str | None]
     enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
