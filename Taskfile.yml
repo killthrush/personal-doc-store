@@ -143,6 +143,13 @@ tasks:
       - .venv/bin/docstore report {{.CLI_ARGS}}
     silent: false
 
+  "report:progress":
+    desc: "Classification progress by kind with overall percent (shortcut for report --section progress)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore report --section progress {{.CLI_ARGS}}
+    silent: false
+
   "report:flags":
     desc: "Follow-up lists: credentials for 1Password, emergency kits, repos, exclusions (paths only)"
     dir: "{{.USER_WORKING_DIR}}"

@@ -2,9 +2,10 @@
 CLI refuses to call unless stdout is an interactive terminal (the assistant must never see them)."""
 
 import os
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 _LATEST = """
     SELECT DISTINCT ON (sha256, model) sha256, model, category, sensitive, raw
@@ -12,61 +13,117 @@ _LATEST = """
 """
 
 
+_NO_EXTRACTOR = ("video", "binaries", "other")
+
+
 def _gb(value: float) -> str:
     return f"{value / 1e9:.2f} GB"
 
 
-def summary_lines(engine: Engine) -> list[str]:
+def _totals(c: Connection) -> list[str]:
+    blobs, size = c.execute(text("SELECT count(*), COALESCE(sum(size_bytes),0) FROM blob")).one()
+    locations = c.execute(text("SELECT count(*) FROM location WHERE state <> 'excluded'")).scalar_one()
+    lines = [f"blobs: {blobs} ({_gb(float(size))}), locations: {locations}", "by kind:"]
+    for kind, n in c.execute(text("SELECT kind, count(*) FROM blob GROUP BY kind ORDER BY 2 DESC")):
+        lines.append(f"  {kind}: {n}")
+    return lines
+
+
+def _malware(c: Connection) -> list[str]:
+    lines = ["malware scan:"]
+    for result, n in c.execute(text("SELECT result, count(*) FROM scan_result GROUP BY result")):
+        lines.append(f"  {result}: {n}")
+    unscanned = c.execute(
+        text(
+            "SELECT count(*) FROM blob b WHERE NOT EXISTS "
+            "(SELECT 1 FROM scan_result s WHERE s.sha256=b.sha256 AND s.result IN ('ok','found'))"
+        )
+    ).scalar_one()
+    lines.append(f"  pending: {unscanned}")
+    return lines
+
+
+def _models(c: Connection) -> list[str]:
+    lines = ["classification rows (latest per blob and model, any version):"]
+    rows = c.execute(
+        text(
+            f"WITH latest AS ({_LATEST}) SELECT model, count(*), "
+            "count(*) FILTER (WHERE raw ->> 'error' IS NOT NULL) FROM latest GROUP BY model ORDER BY model"
+        )
+    )
+    for model, n, errors in rows:
+        lines.append(f"  {model}: {n} ({errors} errors)")
+    return lines
+
+
+def _progress(c: Connection) -> list[str]:
+    """Classification progress: only kinds that can be classified count toward the overall figure."""
+    rows = c.execute(
+        text(
+            "SELECT b.kind, count(*), count(cc.sha256) FROM blob b "
+            "LEFT JOIN current_classification cc ON cc.sha256 = b.sha256 "
+            "WHERE b.size_bytes > 0 AND EXISTS "
+            "(SELECT 1 FROM location l WHERE l.sha256 = b.sha256 AND l.state <> 'excluded') "
+            "GROUP BY b.kind ORDER BY count(*) - count(cc.sha256) DESC"
+        )
+    ).all()
+    lines = ["classification progress by kind (non-empty blobs with a live location):"]
+    eligible = done_eligible = 0
+    for kind, total, done in rows:
+        skipped = kind in _NO_EXTRACTOR
+        if not skipped:
+            eligible += total
+            done_eligible += done
+        pct = f"{100 * done / total:5.1f}%" if total else "    -"
+        note = "  (no extractor yet: not classified by design)" if skipped and not done else ""
+        lines.append(f"  {kind:10} {done:>5}/{total:<5} {pct}  {total - done} remaining{note}")
+    pct_all = 100 * done_eligible / eligible if eligible else 100.0
+    lines.append(
+        f"  overall (classifiable kinds): {done_eligible}/{eligible} {pct_all:.1f}%, "
+        f"{eligible - done_eligible} remaining"
+    )
+    return lines
+
+
+def _categories(c: Connection) -> list[str]:
+    lines = ["categories (current classification):"]
+    for category, n, sensitive in c.execute(
+        text(
+            "SELECT category, count(*), count(*) FILTER (WHERE sensitive) FROM current_classification "
+            "GROUP BY category ORDER BY 2 DESC"
+        )
+    ):
+        lines.append(f"  {category}: {n} ({sensitive} sensitive)")
+    stale = c.execute(
+        text(
+            "SELECT count(*) FROM blob b WHERE b.size_bytes > 0 AND EXISTS "
+            "(SELECT 1 FROM classification c WHERE c.sha256 = b.sha256) AND NOT EXISTS "
+            "(SELECT 1 FROM current_classification cc WHERE cc.sha256 = b.sha256)"
+        )
+    ).scalar_one()
+    lines.append(f"  (classified only by an older prompt version, awaiting reclassification: {stale})")
+    return lines
+
+
+SECTIONS: dict[str, Callable[[Connection], list[str]]] = {
+    "totals": _totals,
+    "malware": _malware,
+    "models": _models,
+    "progress": _progress,
+    "categories": _categories,
+}
+
+
+def summary_lines(engine: Engine, sections: Sequence[str] | None = None) -> list[str]:
+    """Selected summary sections (default: all, in the order of SECTIONS)."""
+    chosen = list(sections) if sections else list(SECTIONS)
+    unknown = [name for name in chosen if name not in SECTIONS]
+    if unknown:
+        raise ValueError(f"unknown section(s): {', '.join(unknown)}; choose from {', '.join(SECTIONS)}")
     lines: list[str] = []
     with engine.connect() as c:
-        blobs, size = c.execute(text("SELECT count(*), COALESCE(sum(size_bytes),0) FROM blob")).one()
-        locations = c.execute(text("SELECT count(*) FROM location WHERE state <> 'excluded'")).scalar_one()
-        lines.append(f"blobs: {blobs} ({_gb(float(size))}), locations: {locations}")
-        lines.append("by kind:")
-        for kind, n in c.execute(text("SELECT kind, count(*) FROM blob GROUP BY kind ORDER BY 2 DESC")):
-            lines.append(f"  {kind}: {n}")
-        lines.append("malware scan:")
-        for result, n in c.execute(text("SELECT result, count(*) FROM scan_result GROUP BY result")):
-            lines.append(f"  {result}: {n}")
-        unscanned = c.execute(
-            text(
-                "SELECT count(*) FROM blob b WHERE NOT EXISTS "
-                "(SELECT 1 FROM scan_result s WHERE s.sha256=b.sha256 AND s.result IN ('ok','found'))"
-            )
-        ).scalar_one()
-        lines.append(f"  pending: {unscanned}")
-        lines.append("classification (latest per blob and model):")
-        rows = c.execute(
-            text(
-                f"WITH latest AS ({_LATEST}) SELECT model, count(*), "
-                "count(*) FILTER (WHERE raw ->> 'error' IS NOT NULL) FROM latest GROUP BY model ORDER BY model"
-            )
-        )
-        for model, n, errors in rows:
-            lines.append(f"  {model}: {n} ({errors} errors)")
-        pending = c.execute(
-            text(
-                "SELECT count(*) FROM blob b WHERE b.size_bytes > 0 AND NOT EXISTS "
-                "(SELECT 1 FROM classification c WHERE c.sha256 = b.sha256)"
-            )
-        ).scalar_one()
-        lines.append(f"  unclassified blobs: {pending}")
-        lines.append("categories (current classification):")
-        for category, n, sensitive in c.execute(
-            text(
-                "SELECT category, count(*), count(*) FILTER (WHERE sensitive) FROM current_classification "
-                "GROUP BY category ORDER BY 2 DESC"
-            )
-        ):
-            lines.append(f"  {category}: {n} ({sensitive} sensitive)")
-        stale = c.execute(
-            text(
-                "SELECT count(*) FROM blob b WHERE b.size_bytes > 0 AND EXISTS "
-                "(SELECT 1 FROM classification c WHERE c.sha256 = b.sha256) AND NOT EXISTS "
-                "(SELECT 1 FROM current_classification cc WHERE cc.sha256 = b.sha256)"
-            )
-        ).scalar_one()
-        lines.append(f"  (classified only by an older prompt version, awaiting reclassification: {stale})")
+        for name in chosen:
+            lines.extend(SECTIONS[name](c))
     return lines
 
 

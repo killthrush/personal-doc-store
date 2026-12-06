@@ -72,3 +72,12 @@ def test_folder_context_describes_neighbors(tmp_path: Path) -> None:
 def test_report_details_refuses_without_tty() -> None:
     result = CliRunner().invoke(app, ["report", "--details"])
     assert result.exit_code == 2
+
+
+@pytest.mark.unit
+def test_report_rejects_unknown_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docstore import cli
+
+    monkeypatch.setattr(cli, "make_engine", lambda: None)
+    result = CliRunner().invoke(app, ["report", "--section", "nope"])
+    assert result.exit_code == 2

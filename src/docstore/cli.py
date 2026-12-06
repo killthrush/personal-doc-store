@@ -138,13 +138,22 @@ def report(
     limit: int = 50,
     details: Annotated[bool, typer.Option(help="Titles and summaries (interactive terminal only)")] = False,
     review: Annotated[bool, typer.Option(help="List low-confidence / 'other' classifications to review")] = False,
+    section: Annotated[
+        list[str] | None,
+        typer.Option("--section", "-s", help=f"Only these sections (repeatable): {', '.join(reports.SECTIONS)}"),
+    ] = None,
 ) -> None:
     """Aggregate report. `--details` refuses to run unless stdout is a terminal."""
     if details and not sys.stdout.isatty():
         typer.echo("--details needs an interactive terminal (titles and summaries are private).", err=True)
         raise typer.Exit(code=2)
     engine = make_engine()
-    for line in reports.summary_lines(engine):
+    try:
+        summary = reports.summary_lines(engine, section)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    for line in summary:
         typer.echo(line)
     if list_:
         typer.echo("")
