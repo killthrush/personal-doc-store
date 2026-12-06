@@ -214,3 +214,24 @@ def test_view_matches_code_versions(migrated_url: str) -> None:
         definition = c.execute(text("SELECT pg_get_viewdef('current_classification'::regclass)")).scalar_one()
     for expected in (PROMPT_VERSION, RULES_VERSION, PRIMARY_MODEL):
         assert f"'{expected}'" in definition
+
+
+@pytest.mark.integration
+def test_refresh_blob_state_touches_only_its_own_blob(migrated_url: str) -> None:
+    """Regression: a per-blob refresh once overwrote sensitivity and classified_at on every blob."""
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(migrated_url)
+    mine, other = "e" * 64, "f" * 64
+    with engine.begin() as c:
+        for sha in (mine, other):
+            _blob(c, sha)
+        _row(c, mine, "ollama", "gemma3:12b", "v2", "tax", True)
+        c.execute(text("UPDATE blob SET sensitivity = 'none', classified_at = NULL WHERE sha256 = :s"), {"s": other})
+    with Session(engine) as session:
+        store.refresh_blob_state(session, mine)
+        session.commit()
+    with engine.connect() as c:
+        rows = {r[0]: (r[1], r[2]) for r in c.execute(text("SELECT sha256, sensitivity, classified_at FROM blob"))}
+    assert rows[mine][0] == "sensitive" and rows[mine][1] is not None
+    assert rows[other] == ("none", None)

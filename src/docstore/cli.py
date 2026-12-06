@@ -17,8 +17,10 @@ from docstore.clam import Scanner
 from docstore.classify import configured_names
 from docstore.classify_stage import DEFAULT_MODELS, ClassifyStats, classify_pending
 from docstore.db.session import make_engine
+from docstore.filetype import KIND_RULES_VERSION, detect
 from docstore.index import IndexStats, index_files
 from docstore.malware import ScanStats, scan_pending
+from docstore.pending import blobs_needing_retype
 from docstore.policy import load_policy, walk
 from docstore.scan import stratified_sample
 
@@ -89,6 +91,25 @@ def index(
         f"seen {stats.seen}, skipped (unchanged) {stats.skipped}, hashed {stats.hashed} "
         f"({stats.bytes_hashed / 1e9:.2f} GB), new blobs {stats.new_blobs}, errors {stats.errors}"
     )
+
+
+@app.command()
+def retype() -> None:
+    """Re-detect file types for blobs typed under older rules (so new type fixes apply to the catalog)."""
+    engine = make_engine()
+    machine = _machine(engine)
+    items = blobs_needing_retype(engine, machine, KIND_RULES_VERSION)
+    changed = missing = 0
+    with Session(engine) as session:
+        for item in items:
+            if not item.path.exists():
+                missing += 1
+                continue
+            file_type = detect(item.path)
+            changed += file_type.kind != item.kind
+            store.retype_blob(session, item.sha256, file_type)
+        session.commit()
+    typer.echo(f"re-typed {len(items) - missing} blobs ({changed} changed kind), {missing} files missing")
 
 
 @app.command()

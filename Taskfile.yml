@@ -115,6 +115,13 @@ tasks:
       - .venv/bin/docstore index {{.CLI_ARGS}}
     silent: false
 
+  "retype:files":
+    desc: "Re-detect file types for blobs typed under older rules (run after type-detection fixes)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore retype {{.CLI_ARGS}}
+    silent: false
+
   "scan:malware":
     desc: "ClamAV-scan blobs not yet scanned"
     dir: "{{.USER_WORKING_DIR}}"
@@ -181,7 +188,7 @@ tasks:
     desc: "Needs local services running: ClamAV (clamd) and Ollama with nomic-embed-text"
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
-      - .venv/bin/pytest tests/integration_tests -m integration
+      - .venv/bin/pytest tests/integration_tests -m integration {{.CLI_ARGS}}
     silent: false
 
   "test:all":

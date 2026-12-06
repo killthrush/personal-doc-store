@@ -55,8 +55,11 @@ task index:files -- ~/Downloads --dry-run      # per-rule counts/sizes of what t
 task report:dupes                             # duplicate groups and reclaimable space
 task report:flags                             # credentials for 1Password, emergency kits, repos, exclusions (paths only)
 task scan:malware                             # ClamAV for blobs not yet scanned
+task retype:files                             # re-detect types for blobs typed under older rules (after detection fixes)
 task classify:files -- --limit 100            # local Ollama (taxonomy v2) + rules for audio; lags safely
+task report:progress                          # classification progress by kind (also: report:summary -- -s malware -s progress)
 task report:summary -- --list                 # aggregates / filenames; --details needs your own terminal (TTY)
+task reconcile:catalog                        # recompute blob sensitivity from human + current-version classifications
 task audit:redaction                          # counts leftover identifiers/names (REDACT_NAMES); --fix scrubs
 ```
 

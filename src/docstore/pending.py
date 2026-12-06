@@ -73,3 +73,16 @@ def pending_classification(
     """
     items = _rows(engine, sql, {"machine": machine, "prompt_version": prompt_version, "rules_version": rules_version})
     return items[:limit] if limit else items
+
+
+def blobs_needing_retype(engine: Engine, machine: int, rules_version: int) -> list[PendingFile]:
+    """Blobs typed under older kind rules with a live location here; landed blobs are skipped (kind is fixed)."""
+    sql = """
+        SELECT DISTINCT ON (l.sha256) l.sha256, b.kind, l.path_raw, l.size_bytes, l.mtime
+        FROM location l JOIN blob b ON b.sha256 = l.sha256
+        WHERE l.machine_id = :machine AND l.state <> 'excluded' AND b.kind_rules_version < :version
+          AND NOT EXISTS (SELECT 1 FROM location x WHERE x.sha256 = l.sha256
+                          AND x.state IN ('landed', 'backed_up', 'delete_eligible', 'deleted'))
+        ORDER BY l.sha256, l.id
+    """
+    return _rows(engine, sql, {"machine": machine, "version": rules_version})

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import puremagic
 
-KIND_RULES_VERSION = 1
+KIND_RULES_VERSION = 2
 
 _DOCUMENT_MIMES = {
     "application/pdf",
@@ -25,7 +25,13 @@ _DOCUMENT_MIMES = {
     "text/csv",
     "text/markdown",
 }
-_DOCUMENT_PREFIXES = ("application/vnd.openxmlformats-officedocument.", "application/vnd.oasis.opendocument.")
+_DOCUMENT_PREFIXES = (
+    "application/vnd.openxmlformats-officedocument.",
+    "application/vnd.oasis.opendocument.",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-word",
+    "application/vnd.ms-powerpoint",
+)
 _BINARY_MIMES = {
     "application/x-msdownload",
     "application/vnd.microsoft.portable-executable",
@@ -123,8 +129,12 @@ def _refine_zip(path: Path) -> str | None:
 def detect(path: Path) -> FileType:
     original_ext = _sanitize_ext(path.suffix) or ""
     mime, magic_ext = _magic(path)
-    if mime == "application/zip":
-        mime = _refine_zip(path) or mime
+    if mime == "application/zip" or (mime and mime.startswith("application/vnd.ms-")):
+        # Office files are zips: puremagic sometimes reports a legacy/macro MIME for a plain OOXML package.
+        refined = _refine_zip(path)
+        if refined:
+            magic_ext = None  # the magic extension ("zip", "xlsb", ...) names the wrong format; keep the original
+            mime = refined
     if mime in (None, "text/plain") and original_ext in _TEXT_EXT_MIMES:
         mime = _TEXT_EXT_MIMES[original_ext]
     kind = kind_for(mime, original_ext)

@@ -10,10 +10,14 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import av
+import lief
 import mutagen
+import pefile
 import pillow_heif
 import pymupdf
 from PIL import Image, ImageOps
@@ -26,6 +30,15 @@ MAX_TEXT_CHARS = 6000
 MAX_IMAGE_EDGE = 1024
 _MEMBER_READ_LIMIT = 2_000_000
 _ZIP_LISTING_LIMIT = 50
+
+_VIDEO_FRAMES = 4
+_FRAME_EDGE = 512
+_PE_MIMES = {"application/x-msdownload", "application/vnd.microsoft.portable-executable", "application/x-dosexec"}
+_NATIVE_MIMES = {"application/x-mach-binary", "application/x-executable", "application/x-elf"}
+_INSTALLER_EXTS = {"dmg", "pkg", "msi", "apk", "deb", "rpm", "appimage"}
+_TEXT_MIMES = {"text/plain", "text/csv", "text/markdown", "application/json", "application/xml", "text/xml"}
+_TEXT_EXTS = {"json", "m3u", "m3u8", "xml", "yaml", "yml", "ini", "cfg", "toml"}
+_VERSION_KEYS = ("ProductName", "CompanyName", "FileDescription", "FileVersion", "OriginalFilename")
 
 _EXIF_MAKE, _EXIF_MODEL, _EXIF_DATETIME = 271, 272, 306
 _EXIF_IFD, _EXIF_DATETIME_ORIGINAL, _GPS_IFD = 0x8769, 36867, 0x8825
@@ -95,7 +108,12 @@ def _xlsx(path: Path) -> Extracted:
         names = archive.namelist()
         workbook = _read_member(archive, "xl/workbook.xml") if "xl/workbook.xml" in names else ""
         strings = _read_member(archive, "xl/sharedStrings.xml") if "xl/sharedStrings.xml" in names else ""
+        if not strings:  # inline strings live in the first worksheet instead
+            sheets = sorted(name for name in names if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"))
+            strings = _read_member(archive, sheets[0]) if sheets else ""
     cells = [html.unescape(match) for match in re.findall(r"<t[^>]*>(.*?)</t>", strings, flags=re.S)]
+    if not cells:  # formula-string and numeric cells keep their value in <v>
+        cells = [html.unescape(match) for match in re.findall(r"<v>(.*?)</v>", strings, flags=re.S)]
     return Extracted(
         meta={"format": "xlsx", "sheets": len(re.findall(r"<sheet ", workbook))},
         text=_clip("\n".join(cells[:300])) or None,
@@ -151,6 +169,136 @@ def _zip(path: Path) -> Extracted:
     return Extracted(meta={"members": len(names)}, text=_clip("\n".join(names[:_ZIP_LISTING_LIMIT])) or None)
 
 
+def _contact_sheet(frames: list[Image.Image]) -> bytes:
+    """Tile up to four frames into one image so a single vision call sees the whole video."""
+    tiles = []
+    for frame in frames:
+        tile = frame.convert("RGB")
+        tile.thumbnail((_FRAME_EDGE, _FRAME_EDGE))
+        tiles.append(tile)
+    columns = 2 if len(tiles) > 1 else 1
+    rows = (len(tiles) + columns - 1) // columns
+    width = max(tile.width for tile in tiles)
+    height = max(tile.height for tile in tiles)
+    sheet = Image.new("RGB", (width * columns, height * rows), "black")
+    for index, tile in enumerate(tiles):
+        sheet.paste(tile, ((index % columns) * width, (index // columns) * height))
+    return _jpeg_bytes(sheet)
+
+
+def _video(path: Path) -> Extracted:
+    out = Extracted()
+    with av.open(str(path)) as container:
+        duration = container.duration / av.time_base if container.duration else None
+        if duration:
+            out.meta["duration_s"] = round(float(duration), 1)
+        out.meta["has_audio"] = bool(container.streams.audio)
+        for key in ("title", "artist", "comment", "encoder"):
+            value = container.metadata.get(key)
+            if value:
+                out.meta[f"tag_{key}"] = str(value)[:200]
+        if not container.streams.video:
+            return out
+        stream = container.streams.video[0]
+        out.meta.update({"width": stream.width, "height": stream.height, "codec": stream.codec_context.name})
+        if stream.average_rate:
+            out.meta["fps"] = round(float(stream.average_rate), 1)
+        frames: list[Image.Image] = []
+        fractions = [0.1, 0.35, 0.6, 0.85] if duration else [0.0]
+        for fraction in fractions[:_VIDEO_FRAMES]:
+            try:
+                if duration:
+                    container.seek(int(fraction * duration * av.time_base))
+                frame = next(iter(container.decode(stream)))
+                frames.append(frame.to_image())
+            except StopIteration, av.error.FFmpegError:
+                continue
+        if frames:
+            out.image_jpeg = _contact_sheet(frames)
+    return out
+
+
+def _pe(path: Path) -> Extracted:
+    out = Extracted(meta={"format": "pe"})
+    pe = pefile.PE(str(path), fast_load=True)
+    try:
+        pe.parse_data_directories(
+            directories=[
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            ]
+        )
+        machines = {value: name for name, value in pefile.MACHINE_TYPE.items() if isinstance(value, int)}
+        out.meta["arch"] = machines.get(pe.FILE_HEADER.Machine, hex(pe.FILE_HEADER.Machine)).removeprefix(
+            "IMAGE_FILE_MACHINE_"
+        )
+        out.meta["dll"] = bool(pe.is_dll())
+        subsystems = {value: name for name, value in pefile.SUBSYSTEM_TYPE.items() if isinstance(value, int)}
+        subsystem = getattr(pe.OPTIONAL_HEADER, "Subsystem", None)
+        if subsystem is not None:
+            out.meta["subsystem"] = subsystems.get(subsystem, str(subsystem)).removeprefix("IMAGE_SUBSYSTEM_")
+        stamp = pe.FILE_HEADER.TimeDateStamp
+        if stamp:
+            out.meta["compiled"] = datetime.fromtimestamp(stamp, UTC).date().isoformat()
+        out.meta["signed"] = pe.OPTIONAL_HEADER.DATA_DIRECTORY[4].Size > 0
+        out.meta["sections"] = len(pe.sections)
+        imports = [entry.dll.decode("ascii", "replace").lower() for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
+        if imports:
+            out.meta["imports"] = imports[:12]
+        for file_info in getattr(pe, "FileInfo", []) or []:
+            for entry in file_info:
+                for table in getattr(entry, "StringTable", []):
+                    for raw_key, raw_value in table.entries.items():
+                        key = raw_key.decode("utf-8", "replace")
+                        if key in _VERSION_KEYS:
+                            out.meta[f"version_{key}"] = raw_value.decode("utf-8", "replace")[:200]
+    finally:
+        pe.close()
+    return out
+
+
+def _native_binary(path: Path) -> Extracted:
+    """Mach-O (including universal) and ELF headers through lief: static parsing only."""
+    parsed = lief.parse(str(path))
+    if parsed is None:
+        return Extracted()
+    if isinstance(parsed, lief.MachO.FatBinary):
+        arches = [str(binary.header.cpu_type).rsplit(".", 1)[-1].lower() for binary in parsed]
+        return Extracted(meta={"format": "macho", "arch": arches, "universal": len(arches) > 1})
+    if isinstance(parsed, lief.MachO.Binary):
+        return Extracted(
+            meta={
+                "format": "macho",
+                "arch": [str(parsed.header.cpu_type).rsplit(".", 1)[-1].lower()],
+                "file_type": str(parsed.header.file_type).rsplit(".", 1)[-1].lower(),
+            }
+        )
+    if isinstance(parsed, lief.ELF.Binary):
+        return Extracted(
+            meta={
+                "format": "elf",
+                "arch": str(parsed.header.machine_type).rsplit(".", 1)[-1].lower(),
+                "file_type": str(parsed.header.file_type).rsplit(".", 1)[-1].lower(),
+            }
+        )
+    return Extracted()
+
+
+def _binary(path: Path, file_type: FileType) -> Extracted:
+    """Static facts only; analyzed files are never executed or mounted."""
+    mime, ext = file_type.mime or "", file_type.ext or ""
+    if mime in _PE_MIMES:
+        return _pe(path)
+    out = Extracted()
+    if mime in _NATIVE_MIMES:
+        out = _native_binary(path)
+    if not out.meta:
+        out.meta["format"] = ext or "binary"
+    if ext in _INSTALLER_EXTS:
+        out.meta["installer"] = True
+    return out
+
+
 def extract(path: Path, file_type: FileType) -> Extracted:
     """Best-effort extraction. Failures are recorded as `meta["extract_error"]` (exception type only)."""
     mime = file_type.mime or ""
@@ -166,7 +314,11 @@ def extract(path: Path, file_type: FileType) -> Extracted:
             return _image(path)
         if file_type.kind == "audio":
             return _audio(path)
-        if mime in ("text/plain", "text/csv", "text/markdown") or ext == "json":
+        if file_type.kind == "video":
+            return _video(path)
+        if file_type.kind == "binaries":
+            return _binary(path, file_type)
+        if mime in _TEXT_MIMES or ext in _TEXT_EXTS or mime == "application/vnd.apple.mpegurl":
             return _text_file(path)
         if file_type.kind == "archives" and mime == "application/zip":
             return _zip(path)

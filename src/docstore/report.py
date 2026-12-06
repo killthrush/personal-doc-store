@@ -13,7 +13,7 @@ _LATEST = """
 """
 
 
-_NO_EXTRACTOR = ("video", "binaries", "other")
+_NO_EXTRACTOR: tuple[str, ...] = ()
 
 
 def _gb(value: float) -> str:

@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "alembic>=1.20.1",
+    "av>=19.0.2",
     "clamd>=1.0.2",
     "exifread>=3.5.1",
     "fastapi>=0.165.2",

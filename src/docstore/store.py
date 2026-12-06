@@ -131,6 +131,13 @@ def add_classification(session: Session, sha: str, result: ClassificationResult,
         )
 
 
+_SENSITIVITY_CASE = """CASE
+        WHEN x.h_sens IS NOT NULL THEN CASE WHEN x.h_sens THEN 'sensitive' ELSE 'none' END
+        WHEN x.c_known THEN CASE WHEN x.c_true THEN 'sensitive' ELSE 'none' END
+        WHEN x.o_true THEN 'sensitive'
+        WHEN x.o_known THEN 'none'
+        ELSE 'unknown' END"""
+
 _SENSITIVITY_SQL = """
     WITH human AS (
       SELECT DISTINCT ON (sha256) sha256, sensitive FROM classification
@@ -143,13 +150,7 @@ _SENSITIVITY_SQL = """
       SELECT sha256, bool_or(sensitive) AS any_true, bool_or(sensitive IS NOT NULL) AS any_known
       FROM classification
       WHERE source <> 'human' AND (raw ->> 'error') IS NULL AND prompt_version NOT IN (:pv, :rv) GROUP BY sha256)
-    UPDATE blob SET sensitivity = CASE
-        WHEN x.h_sens IS NOT NULL THEN CASE WHEN x.h_sens THEN 'sensitive' ELSE 'none' END
-        WHEN x.c_known THEN CASE WHEN x.c_true THEN 'sensitive' ELSE 'none' END
-        WHEN x.o_true THEN 'sensitive'
-        WHEN x.o_known THEN 'none'
-        ELSE 'unknown' END
-        {stamp}
+    UPDATE blob SET sensitivity = {case}{stamp}
     FROM (
       SELECT b.sha256, h.sensitive AS h_sens, c.any_true AS c_true, c.any_known AS c_known,
              o.any_true AS o_true, o.any_known AS o_known
@@ -157,12 +158,7 @@ _SENSITIVITY_SQL = """
       LEFT JOIN cur c ON c.sha256 = b.sha256 LEFT JOIN old o ON o.sha256 = b.sha256
       {scope}
     ) x
-    WHERE blob.sha256 = x.sha256 AND blob.sensitivity IS DISTINCT FROM (CASE
-        WHEN x.h_sens IS NOT NULL THEN CASE WHEN x.h_sens THEN 'sensitive' ELSE 'none' END
-        WHEN x.c_known THEN CASE WHEN x.c_true THEN 'sensitive' ELSE 'none' END
-        WHEN x.o_true THEN 'sensitive'
-        WHEN x.o_known THEN 'none'
-        ELSE 'unknown' END) OR {force}
+    WHERE blob.sha256 = x.sha256{only_changed}
 """
 
 
@@ -171,18 +167,25 @@ def _versions() -> dict[str, str]:
 
 
 def refresh_blob_state(session: Session, sha: str) -> None:
-    """Derive one blob's sensitivity and stamp classified_at.
+    """Derive one blob's sensitivity and stamp its classified_at. Touches only that blob.
 
     Order: newest human override; else current-version rows (any sensitive -> sensitive); else stale rows as a
     conservative placeholder until the blob is reclassified.
     """
-    sql = _SENSITIVITY_SQL.format(stamp=", classified_at = now()", scope="WHERE b.sha256 = :sha", force="TRUE")
+    sql = _SENSITIVITY_SQL.format(
+        case=_SENSITIVITY_CASE, stamp=", classified_at = now()", scope="WHERE b.sha256 = :sha", only_changed=""
+    )
     session.execute(text(sql), {**_versions(), "sha": sha})
 
 
 def reconcile_sensitivity(session: Session) -> int:
     """Recompute sensitivity for every blob under the current rules. Returns the number of blobs changed."""
-    sql = _SENSITIVITY_SQL.format(stamp="", scope="", force="FALSE")
+    sql = _SENSITIVITY_SQL.format(
+        case=_SENSITIVITY_CASE,
+        stamp="",
+        scope="",
+        only_changed=f" AND blob.sensitivity IS DISTINCT FROM ({_SENSITIVITY_CASE})",
+    )
     result = session.execute(text(sql), _versions())
     return int(getattr(result, "rowcount", 0) or 0)
 
@@ -228,3 +231,12 @@ def mark_excluded(session: Session, machine: int, flag: Flag) -> int:
         .values(state="excluded")
     )
     return int(getattr(result, "rowcount", 0) or 0)
+
+
+def retype_blob(session: Session, sha: str, file_type: FileType) -> None:
+    """Re-apply type detection to a blob typed under older rules (only before it lands)."""
+    session.execute(
+        update(Blob)
+        .where(Blob.sha256 == sha)
+        .values(mime=file_type.mime, kind=file_type.kind, ext=file_type.ext, kind_rules_version=KIND_RULES_VERSION)
+    )
