@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from docstore import store
+from docstore import catalog, store
 from docstore.db.models import Location
 from docstore.filetype import detect
 from docstore.hashing import sha256_file
@@ -106,7 +106,7 @@ def index_files(
                         stats.errors += 1
                         continue
                     file_type = detect(result.path)
-                    if store.upsert_blob(session, result.sha256, result.size, file_type):
+                    if catalog.upsert_blob(session, result.sha256, result.size, file_type):
                         stats.new_blobs += 1
                     store.upsert_location(
                         session, result.sha256, machine, result.path, result.size, result.mtime, "hashed"

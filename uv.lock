@@ -432,6 +432,14 @@ dev = [
     { name = "pytest-mock" },
     { name = "ruff" },
 ]
+server = [
+    { name = "alembic" },
+    { name = "fastapi" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "puremagic" },
+    { name = "sqlalchemy" },
+    { name = "uvicorn" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -468,6 +476,14 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-mock", specifier = ">=3.17.0" },
     { name = "ruff", specifier = ">=0.17.6" },
+]
+server = [
+    { name = "alembic", specifier = ">=1.20.1" },
+    { name = "fastapi", specifier = ">=0.165.2" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
+    { name = "puremagic", specifier = ">=2.3.0" },
+    { name = "sqlalchemy", specifier = ">=2.1.10" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
 ]
 
 [[package]]

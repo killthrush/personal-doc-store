@@ -39,6 +39,27 @@ tasks:
       - docker compose up -d --wait db
     silent: false
 
+  "start:server":
+    desc: "Start the agent API server container (deps install only when uv.lock changes). Loopback unless AGENT_BIND is set"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - docker compose up -d --wait server
+    silent: false
+
+  "stop:server":
+    desc: "Stop the agent API server container"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - docker compose stop server
+    silent: false
+
+  "logs:server":
+    desc: "Show the agent API server container's recent log"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - docker compose logs --tail 50 {{.CLI_ARGS}} server
+    silent: false
+
   "stop:db":
     desc: "Stop Postgres (data is kept)"
     dir: "{{.USER_WORKING_DIR}}"

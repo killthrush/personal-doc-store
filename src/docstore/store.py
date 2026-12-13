@@ -14,6 +14,7 @@ from sqlalchemy import ColumnElement, case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from docstore.catalog import DIR_KINDS
 from docstore.clam import ScanOutcome
 from docstore.classify import PROMPT_VERSION, RULES_VERSION, ClassificationResult
 from docstore.db.models import Blob, BlobTag, Classification, Location, Machine, PathFlag, ScanResult, Tag
@@ -26,26 +27,6 @@ def machine_id(session: Session, name: str) -> int:
         insert(Machine).values(name=name, os=platform.system()).on_conflict_do_nothing(index_elements=["name"])
     )
     return session.execute(select(Machine.id).where(Machine.name == name)).scalar_one()
-
-
-def upsert_blob(
-    session: Session, sha: str, size: int, file_type: FileType, kind_rules_version: int = KIND_RULES_VERSION
-) -> bool:
-    """Insert the blob if unseen. Returns True when it is new. Version 0 marks a provisional, name-based type."""
-    stmt = (
-        insert(Blob)
-        .values(
-            sha256=sha,
-            size_bytes=size,
-            mime=file_type.mime,
-            kind=file_type.kind,
-            kind_rules_version=kind_rules_version,
-            ext=file_type.ext,
-        )
-        .on_conflict_do_nothing(index_elements=["sha256"])
-        .returning(Blob.sha256)
-    )
-    return session.execute(stmt).first() is not None
 
 
 def set_meta_if_empty(session: Session, sha: str, meta: dict[str, Any]) -> None:
@@ -77,64 +58,6 @@ def upsert_location(session: Session, sha: str, machine: int, path: Path, size: 
             },
         )
     )
-
-
-def upsert_remote_locations(session: Session, machine: int, rows: list[dict[str, Any]]) -> None:
-    """Register files seen by an agent. Each row: sha256, path_raw (bytes), path (NFC text), name, size_bytes, mtime.
-
-    Never reads the files: these locations are on another device. Existing rows keep their state when the content
-    is unchanged; a changed file starts over at `hashed`.
-    """
-    if not rows:
-        return
-    stmt = insert(Location).values([{**row, "machine_id": machine, "state": "hashed"} for row in rows])
-    session.execute(
-        stmt.on_conflict_do_update(
-            constraint="uq_location_machine_path",
-            set_={
-                "sha256": stmt.excluded.sha256,
-                "size_bytes": stmt.excluded.size_bytes,
-                "mtime": stmt.excluded.mtime,
-                "state": case((Location.sha256 == stmt.excluded.sha256, Location.state), else_=stmt.excluded.state),
-                "seen_at": func.now(),
-            },
-        )
-    )
-
-
-def upsert_remote_flag(
-    session: Session, machine: int, path_raw: bytes, path: str, kind: str, rule: str, size: int, count: int
-) -> None:
-    stmt = insert(PathFlag).values(
-        machine_id=machine, path_raw=path_raw, path=path, kind=kind, rule=rule, size_bytes=size, file_count=count
-    )
-    session.execute(
-        stmt.on_conflict_do_update(
-            constraint="uq_path_flag_machine_path",
-            set_={
-                "kind": stmt.excluded.kind,
-                "rule": stmt.excluded.rule,
-                "size_bytes": stmt.excluded.size_bytes,
-                "file_count": stmt.excluded.file_count,
-                "seen_at": func.now(),
-            },
-        )
-    )
-
-
-def exclude_remote(session: Session, machine: int, path_raw: bytes, path: str, kind: str) -> int:
-    """Remote counterpart of `mark_excluded`: locations under a flagged path become `excluded` (never deleted)."""
-    condition: ColumnElement[bool]
-    if kind in _DIR_KINDS:
-        condition = func.starts_with(Location.path, path.rstrip("/") + "/")
-    else:
-        condition = Location.path_raw == path_raw
-    result = session.execute(
-        update(Location)
-        .where(Location.machine_id == machine, condition, Location.state != "excluded")
-        .values(state="excluded")
-    )
-    return int(getattr(result, "rowcount", 0) or 0)
 
 
 def has_scan(session: Session, sha: str) -> bool:
@@ -250,9 +173,6 @@ def reconcile_sensitivity(session: Session) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-_DIR_KINDS = ("repo", "excluded_dir")
-
-
 def upsert_flag(session: Session, machine: int, flag: Flag) -> None:
     stmt = insert(PathFlag).values(
         machine_id=machine,
@@ -280,7 +200,7 @@ def upsert_flag(session: Session, machine: int, flag: Flag) -> None:
 def mark_excluded(session: Session, machine: int, flag: Flag) -> int:
     """Move already-indexed locations covered by a flag to state `excluded` (rows are never deleted)."""
     condition: ColumnElement[bool]
-    if flag.kind in _DIR_KINDS:
+    if flag.kind in DIR_KINDS:
         prefix = unicodedata.normalize("NFC", str(flag.path)).rstrip("/") + "/"
         condition = func.starts_with(Location.path, prefix)
     else:

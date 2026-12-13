@@ -26,6 +26,61 @@ services:
       timeout: 5s
       retries: 5
 
+  # The agent API server. Dependencies live on a named volume, installed from uv.lock by `deps-init` only when the
+  # lockfile changes; the app code is mounted read-only from ./src, so there is no image to rebuild.
+  # PUBLISHED ON LOOPBACK ONLY unless AGENT_BIND is set in .env. Setting it to the tailnet address makes the server
+  # reachable by enrolled devices and is a networking change: ask first, record the undo step (unset AGENT_BIND).
+  # `deps-init` also applies Alembic migrations (it starts only once Postgres is healthy) and must succeed before the
+  # server starts, so the server never runs against an out-of-date schema. Take `task backup:db` before schema changes.
+  deps-init:
+    image: &uv-image ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+    restart: "no"
+    entrypoint: ["/bin/sh", "/init-deps.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      UV_PROJECT_ENVIRONMENT: /venv
+      UV_LINK_MODE: copy
+      DATABASE_URL: &database-url postgresql+psycopg://${POSTGRES_USER:-docstore}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-docstore}
+      PYTHONPATH: /app/src
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - docstore-venv:/venv
+      - ./docker/init-deps.sh:/init-deps.sh:ro
+      - ./pyproject.toml:/work/pyproject.toml:ro
+      - ./uv.lock:/work/uv.lock:ro
+      - ./uv.toml:/work/uv.toml:ro
+      - ./alembic.ini:/work/alembic.ini:ro
+      - ./migrations:/work/migrations:ro
+      - ./src:/app/src:ro
+
+  server:
+    image: *uv-image
+    restart: unless-stopped
+    entrypoint: ["/venv/bin/python", "-m", "docstore.server"]
+    depends_on:
+      db:
+        condition: service_healthy
+      deps-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: *database-url
+      DOCSTORE_SERVER_HOST: 0.0.0.0  # inside the container only; the port mapping below decides who can connect
+      DOCSTORE_SERVER_PORT: "8765"
+      PYTHONPATH: /app/src
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - docstore-venv:/venv:ro
+      - ./src:/app/src:ro
+    ports:
+      - "${AGENT_BIND:-127.0.0.1}:${AGENT_PORT:-8765}:8765"
+    healthcheck:
+      test: ["CMD", "/venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/v1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   # Throwaway instance used by `task restore-drill:db`: no published ports, data in RAM.
   db-drill:
     profiles: ["drill"]
@@ -39,3 +94,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+volumes:
+  docstore-venv:

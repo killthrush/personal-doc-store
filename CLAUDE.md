@@ -67,6 +67,7 @@ task policy -- list|add|import|enable|disable   # personal index-policy rules in
 task agent -- enroll <name>|list|revoke <name>   # remote agents: one-time enrollment codes, listing, revocation
 task build:agent                              # dist/docstore-agent.pyz: the single-file, stdlib-only agent to copy to other devices
 task report:sources                           # per-source accounting from agent scans (--source, --expect-files, --expect-bytes)
+task start:server | stop:server | logs:server   # agent API server as a Docker service (restart: unless-stopped); published on LOOPBACK unless AGENT_BIND is set in .env (approval first)
 task serve:agent                              # agent API server; LOOPBACK ONLY by default; --allow-non-loopback needs the user's approval
 task names -- show|set|clear <sha> [name]     # canonical restore filename (default: oldest duplicate's name, sanitized)
 task eval:prompt -- -v <variant> --n 20       # compare prompt variants on a local sample (counts only; nothing stored)

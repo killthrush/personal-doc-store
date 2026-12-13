@@ -15,7 +15,7 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from docstore import store
+from docstore import catalog
 from docstore.db.models import Machine, Scan, ScanError
 from docstore.filetype import provisional
 
@@ -91,8 +91,8 @@ def add_files(engine: Engine, agent_id: int, scan_id: int, files: list[dict[str,
     with Session(engine) as session, session.begin():
         scan = _own(session, scan_id, agent_id)
         for sha, (size, name) in blobs.items():
-            store.upsert_blob(session, sha, size, provisional(name), kind_rules_version=0)
-        store.upsert_remote_locations(session, scan.machine_id, list(rows.values()))
+            catalog.upsert_blob(session, sha, size, provisional(name), kind_rules_version=0)
+        catalog.upsert_remote_locations(session, scan.machine_id, list(rows.values()))
         scan.files_registered += len(rows)
         scan.bytes_registered += sum(row["size_bytes"] for row in rows.values())
     return len(rows)
@@ -105,7 +105,7 @@ def add_flags(engine: Engine, agent_id: int, scan_id: int, flags: list[dict[str,
             if item["kind"] not in FLAG_KINDS:
                 raise ScanProblem("unknown flag kind")
             path_raw, path, _ = decode_path(item["path"])
-            store.upsert_remote_flag(
+            catalog.upsert_remote_flag(
                 session,
                 scan.machine_id,
                 path_raw,
@@ -115,7 +115,7 @@ def add_flags(engine: Engine, agent_id: int, scan_id: int, flags: list[dict[str,
                 max(int(item["size_bytes"]), 0),
                 max(int(item["file_count"]), 0),
             )
-            store.exclude_remote(session, scan.machine_id, path_raw, path, item["kind"])
+            catalog.exclude_remote(session, scan.machine_id, path_raw, path, item["kind"])
         scan.flags_registered += len(flags)
     return len(flags)
 
