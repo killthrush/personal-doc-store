@@ -141,3 +141,25 @@ def test_serve_refuses_to_listen_beyond_loopback_without_the_flag(host: str) -> 
     result = CliRunner().invoke(app, ["serve", "--host", host])
     assert result.exit_code == 2
     assert "refusing to listen" in result.output
+
+
+@pytest.mark.unit
+def test_built_agent_is_one_standard_library_file_that_runs(tmp_path: Path) -> None:
+    import subprocess
+    import zipfile
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    try:
+        from build_agent import build
+    finally:
+        sys.path.pop(0)
+    target = build(tmp_path / "docstore-agent.pyz")
+    with zipfile.ZipFile(target) as archive:
+        names = set(archive.namelist())
+    assert "__main__.py" in names and "docstore/policy.py" in names and "docstore/agent/cli.py" in names
+    assert not any(name.startswith(("docstore/db", "docstore/server", "docstore/cli")) for name in names)
+    env = {"DOCSTORE_AGENT_CONFIG": str(tmp_path / "none.json"), "PATH": os.environ.get("PATH", "")}
+    version = subprocess.run([sys.executable, "-I", str(target), "--version"], capture_output=True, text=True, env=env)
+    assert version.returncode == 0 and "docstore-agent" in version.stdout
+    status = subprocess.run([sys.executable, "-I", str(target), "status"], capture_output=True, text=True, env=env)
+    assert status.returncode == 1 and "not enrolled" in status.stderr

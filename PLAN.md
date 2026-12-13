@@ -305,6 +305,14 @@ Builds on Revision 3 ("Agents (one per machine)"): agents hash where files live,
 - Auth: a per-device token from `task agent -- enroll <name>` (a one-time code the device exchanges for a token; only the token's hash is stored). Token files are mode 0600. Optionally cross-check the caller's tailnet identity.
 - Network exposure: **nothing listens beyond loopback until the user approves the exact bind address** (the tailnet IP, never the LAN). Per the standing rule, any networking change is asked first.
 
+### Landing in the archive (user decision, 2026-12-13)
+- **Every agent works the same way**: connect out to the server, scan, register, upload bytes on request. Nothing is ever pushed to an agent, and no docstore software listens on `bradbury` or any other device. `bradbury`'s own files are treated exactly like any other device's.
+- **The server pushes finished files**: after a unique file has been uploaded, scanned (ClamAV) and handed to classification, the server COPIES it to the archive on `bradbury`'s external NTFS drive, `archive/<kind>/<ab>/<sha256>.<ext>`, through the operating system's own file sharing (SMB, over the tailnet only). Copies only: no hard links, no moves. The write is to a temporary name, then renamed, then read back and re-hashed; only then is the blob recorded as `in_store`.
+- **Nothing on any source device is ever deleted or changed.** The only thing docstore deletes is its own staging copy on the Mac, after the verified push.
+- **Cost accepted**: `bradbury`'s own files cross the network twice (up to the Mac for analysis, back as the archive copy), and the drive must hold the downloaded trees plus the unique-file archive. The analysis needs every unique file on the Mac anyway, so the extra leg is only the push back.
+- **Setup on `bradbury`** (user, one-time): share the `archive` folder through Windows file sharing for a dedicated local account with write access to that folder only; allow SMB only from the tailnet range (100.64.0.0/10) in Windows Firewall. On the Mac, the share is mounted for the lander (a networking change: asked first). When `bradbury` moves to Linux, Samba (or an equivalent) replaces the Windows share.
+- Staging on the Mac is bounded: when it is full, uploads wait (backpressure). If the share is unreachable, the lander waits and resumes; nothing is lost.
+
 ### Catalog changes
 - `agent` (name, token hash, os, version, last seen), `scan` (agent, source, root, started, finished, complete, counts), `scan_error` (scan, raw path, error). Sources reuse `machine` (one row per SpiderOak device tree, named e.g. `spideroak:<device>`).
 - Unreadable files are recorded, so they appear in accounting instead of vanishing.
@@ -326,7 +334,29 @@ For one device tree: files seen; duplicates of files elsewhere; unique files wit
 Docstore has no access to SpiderOak and no known way to ask it for per-file hashes (a search found none documented), so it can never prove a download matches the server. It can show: (1) per-device file counts and total bytes compared with the totals SpiderOak's own client shows (the user reads those); (2) integrity checks on content (archives, PDFs and images that fail to open or decode are listed); (3) agreement between trees (the same file in two device trees must hash identically); (4) a sample re-download of N random files through a second route, compared by hash. The report states these as evidence, never as proof.
 
 ### Milestones
-M0 server skeleton, enroll, `hello` with rules (loopback only) **[built 2026-12-13: `docstore.server`, `docstore.agent`, `agent` table, `task agent`, `task serve:agent`]**. M1 register-only scan, scan/end, unreadable recording (`missing` is deferred until agents rescan live machines). M2 per-source accounting report. M3 wanted/upload pipeline into staging, then the existing stages. M4 zipapp build and install doc. Batch landing on `bradbury`'s drive follows once these work. Classification stays decoupled and may lag.
+M0 server skeleton, enroll, `hello` with rules (loopback only) **[built 2026-12-13: `docstore.server`, `docstore.agent`, `agent` table, `task agent`, `task serve:agent`]**. M1 register-only scan, scan/end, unreadable recording **[built 2026-12-13: `agent scan` (source defaults to the agent's name), `docstore.scans`, `scan`/`scan_error` tables, provisional name-based types at `kind_rules_version` 0; agent-registered rows are never queued by the local stages, which filter on the local machine]** (`missing` is deferred until agents rescan live machines). M2 per-source accounting report **[built 2026-12-13: `task report:sources`, with `--expect-files/--expect-bytes` to compare with an origin's own totals; evidence only, never a verdict]**. M3 wanted/upload pipeline into staging, then the existing stages; M3b the lander (SMB push to the archive, verify, record `in_store`, clear staging). M4 zipapp build and install doc. Batch landing on `bradbury`'s drive follows once these work. Classification stays decoupled and may lag.
+
+### Idea (undecided, 2026-12-13): act on whole subtrees, not just files
+Prompted by git clones, save-game folders and old dev projects full of build output. Nothing here is decided or built.
+
+**The shape the user prefers (still to be proven):** a model (local Ollama, working on names, folder structure, sizes and dates, never file contents) looks at a *subtree* and proposes one treatment for all of it, which the user reviews. Examples:
+- "These are Suno songs: keep each as a single file and organize them with this metadata."
+- "This is an old dev project with build output: clean it and zip the source."
+- "This is one game's save folder: keep it together as one unit."
+- "This is a git clone that is fully on GitHub: record the remote and the commit; no backup needed."
+
+Treatments would be a small fixed set, for example: `keep-files` (default today), `bundle` (a group in the catalog; files stay individual), `zip` (one archive blob), `clean-then-zip`, `record-only` (a verified remote copy exists), `skip`. The proposal is stored with its reasons and applied only after approval; the code, not the model, performs the action.
+
+**Why not simply zip everything cohesive.** A zip makes the unit atomic and restores together by construction, but it hides per-file dedupe and search inside one blob, and it makes the agent create files. A `bundle` in the catalog gets the same restore-together behavior without changing the files. Which to use may differ by subtree, which is the argument for a per-subtree decision. Open: whether bundles alone are enough for save games.
+
+**If zipping is used:**
+- Apply the index policy while building the archive. Held-out files (credentials, `.env`, tokens in `.git/config`) stay out and are listed; otherwise a zip would bypass the credential scan.
+- Make archives reproducible (sorted entries, fixed settings) so an unchanged folder hashes the same each time, and keep a manifest of the original per-file hashes in the catalog so files inside stay findable.
+- Build in a temporary area outside the source folder; delete only that temporary archive. Never write to or delete from the source.
+
+**Verifying git clones against GitHub (agent task).** The `repo` flags are the work queue. On the device holding the repo, read-only git commands collect: remote URL, current commit, uncommitted changes, branches and tags with commits not on the remote, stashes. A `git ls-remote` against the remote confirms the commit exists there. Result: *fully on remote* (clean, everything pushed: record URL and commit) or *has local-only work* (dirty, unpushed, stashed, or no remote: needs a real backup, possibly zipped). Private remotes need credentials; none are sent anywhere without the user's approval. Contacting GitHub is an outbound call to an external service and is confirmed before it is first enabled.
+
+**Related small rule gaps seen on `bradbury`:** the repo marker is single-valued (`.git`), so Subversion working copies are not flagged as repos (their `.svn` folders are already held out as dot-directories); there is no "name starts with" rule for folders such as `_ReSharper.*`. Build output is handled with the path rules `bin/debug`, `bin/release`, `obj/debug`, `obj/release`.
 
 ### Open questions
 - Tailnet name and port for the server, and the approved bind address (a networking change: asked when we get there).

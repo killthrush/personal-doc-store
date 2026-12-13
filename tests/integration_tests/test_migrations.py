@@ -9,6 +9,8 @@ from tests.integration_tests.db_helpers import alembic_command
 pytestmark = pytest.mark.integration
 
 EXPECTED_TABLES = {
+    "scan",
+    "scan_error",
     "agent",
     "alembic_version",
     "audit_ack",

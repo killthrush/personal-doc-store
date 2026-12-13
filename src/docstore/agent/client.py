@@ -52,3 +52,19 @@ class Client:
 
     def hello(self) -> dict[str, Any]:
         return self._call("POST", "/v1/hello", self._identity())
+
+    def scan_begin(self, source: str, root: str) -> int:
+        reply = self._call("POST", "/v1/scan/begin", {"source": source, "root": root, "os": self._identity()["os"]})
+        return int(reply["scan_id"])
+
+    def scan_files(self, scan_id: int, files: list[dict[str, Any]]) -> None:
+        self._call("POST", f"/v1/scan/{scan_id}/files", {"files": files})
+
+    def scan_flags(self, scan_id: int, flags: list[dict[str, Any]]) -> None:
+        self._call("POST", f"/v1/scan/{scan_id}/flags", {"flags": flags})
+
+    def scan_errors(self, scan_id: int, errors: list[dict[str, Any]]) -> None:
+        self._call("POST", f"/v1/scan/{scan_id}/errors", {"errors": errors})
+
+    def scan_end(self, scan_id: int, complete: bool) -> dict[str, Any]:
+        return self._call("POST", f"/v1/scan/{scan_id}/end", {"complete": complete})

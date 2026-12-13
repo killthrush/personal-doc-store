@@ -65,6 +65,8 @@ task audit:redaction                          # counts leftover identifiers/name
 task expunge:blob -- <sha> [--yes]            # remove every record of one blob (dry run unless --yes); rename the file on disk first
 task policy -- list|add|import|enable|disable   # personal index-policy rules in Postgres (extra credential/exclusion rules, include overrides such as game saves)
 task agent -- enroll <name>|list|revoke <name>   # remote agents: one-time enrollment codes, listing, revocation
+task build:agent                              # dist/docstore-agent.pyz: the single-file, stdlib-only agent to copy to other devices
+task report:sources                           # per-source accounting from agent scans (--source, --expect-files, --expect-bytes)
 task serve:agent                              # agent API server; LOOPBACK ONLY by default; --allow-non-loopback needs the user's approval
 task names -- show|set|clear <sha> [name]     # canonical restore filename (default: oldest duplicate's name, sanitized)
 task eval:prompt -- -v <variant> --n 20       # compare prompt variants on a local sample (counts only; nothing stored)

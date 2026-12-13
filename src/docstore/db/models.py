@@ -286,6 +286,37 @@ class Agent(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
+class Scan(Base):
+    """One agent walk of one source tree. `complete` is set only when the walk finished; counts are what the agent
+    reported, kept so a later accounting report can compare them with what the catalog holds."""
+
+    __tablename__ = "scan"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    agent_id: Mapped[int] = mapped_column(ForeignKey("agent.id"))
+    machine_id: Mapped[int] = mapped_column(ForeignKey("machine.id"))
+    root: Mapped[str]  # the agent-side folder scanned (display only)
+    started_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]
+    complete: Mapped[bool] = mapped_column(server_default=text("false"))
+    files_registered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    bytes_registered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    flags_registered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    errors_registered: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class ScanError(Base):
+    """A file the agent could not read or hash during a scan. Recorded, never silently dropped."""
+
+    __tablename__ = "scan_error"
+    __table_args__ = (Index("ix_scan_error_scan_id", "scan_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    scan_id: Mapped[int] = mapped_column(ForeignKey("scan.id"))
+    path: Mapped[str]
+    reason: Mapped[str]
+
+
 class AuditAck(Base):
     """A reviewed audit finding the user marked safe. Bound to a digest of the exact value reviewed (not the value),
     so the finding returns if the value ever changes."""

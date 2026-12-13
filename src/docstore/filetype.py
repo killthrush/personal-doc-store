@@ -4,6 +4,7 @@
 instead of a best guess, and a kind is never changed after a file lands.
 """
 
+import mimetypes
 import re
 import zipfile
 from dataclasses import dataclass
@@ -147,3 +148,13 @@ def detect(path: Path) -> FileType:
     else:
         ext = original_ext or None
     return FileType(mime=mime, kind=kind, ext=ext)
+
+
+def provisional(name: str) -> FileType:
+    """A guess from the file name alone, for files whose bytes this machine has not seen (agent-registered).
+
+    Stored with kind_rules_version 0 so it is replaced by real detection once the bytes arrive.
+    """
+    ext = _sanitize_ext(Path(name).suffix) or ""
+    mime = mimetypes.types_map.get("." + ext) or _TEXT_EXT_MIMES.get(ext)
+    return FileType(mime=mime, kind=kind_for(mime, ext), ext=ext or None)

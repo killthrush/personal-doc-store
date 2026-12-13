@@ -11,7 +11,7 @@ import typer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from docstore import agent_registry, policy_rules, store
+from docstore import accounting, agent_registry, policy_rules, store
 from docstore import report as reports
 from docstore.audit import acknowledge, expunge, meta_findings
 from docstore.audit import audit as run_audit
@@ -248,6 +248,18 @@ def promptlab(
 def flags(per_kind: int = 100) -> None:
     """Follow-up lists: credentials for 1Password, emergency kits, repos, and what was excluded (paths only)."""
     for line in reports.flag_lines(make_engine(), per_kind):
+        typer.echo(line)
+
+
+@app.command()
+def sources(
+    source: Annotated[str | None, typer.Option(help="Only this source")] = None,
+    expect_files: Annotated[int | None, typer.Option(help="File count the origin reports (e.g. SpiderOak)")] = None,
+    expect_bytes: Annotated[int | None, typer.Option(help="Total bytes the origin reports")] = None,
+    top: int = 10,
+) -> None:
+    """Per-source accounting from agent scans: counts, bytes, held-out, unreadable, overlap with other sources."""
+    for line in accounting.source_lines(make_engine(), source, expect_files, expect_bytes, top):
         typer.echo(line)
 
 

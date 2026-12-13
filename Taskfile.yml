@@ -164,6 +164,13 @@ tasks:
       - .venv/bin/docstore flags {{.CLI_ARGS}}
     silent: false
 
+  "report:sources":
+    desc: "Per-source accounting from agent scans; --source NAME, --expect-files N, --expect-bytes N"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore sources {{.CLI_ARGS}}
+    silent: false
+
   "reconcile:catalog":
     desc: "Recompute blob sensitivity from human overrides and current-version classifications"
     dir: "{{.USER_WORKING_DIR}}"
@@ -190,6 +197,13 @@ tasks:
     dir: "{{.USER_WORKING_DIR}}"
     cmds:
       - .venv/bin/docstore policy {{.CLI_ARGS}}
+    silent: false
+
+  "build:agent":
+    desc: "Build dist/docstore-agent.pyz, the single-file agent for other devices (stdlib only)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/python tools/build_agent.py
     silent: false
 
   "agent":
