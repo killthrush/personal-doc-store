@@ -64,11 +64,13 @@ task audit:redaction                          # counts leftover identifiers/name
                                               #   --ack <sha> --field <f> marks a reviewed metadata finding safe (bound to that exact value)
 task expunge:blob -- <sha> [--yes]            # remove every record of one blob (dry run unless --yes); rename the file on disk first
 task policy -- list|add|import|enable|disable   # personal index-policy rules in Postgres (extra credential/exclusion rules, include overrides such as game saves)
+task agent -- enroll <name>|list|revoke <name>   # remote agents: one-time enrollment codes, listing, revocation
+task serve:agent                              # agent API server; LOOPBACK ONLY by default; --allow-non-loopback needs the user's approval
 task names -- show|set|clear <sha> [name]     # canonical restore filename (default: oldest duplicate's name, sanitized)
 task eval:prompt -- -v <variant> --n 20       # compare prompt variants on a local sample (counts only; nothing stored)
 ```
 
-Folder-context rules are personal, so they live in Postgres (`task rules -- list|add|import|enable|disable`; format example in `config/context_rules.example.toml`), never in the repo; the index policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits, key/token content patterns, include overrides) is rules in Postgres, the only copy used at run time (`task policy -- list|add|import|enable|disable`; `config/policy_rules.example.toml` shows the import format; any bulk seeding is a SQL file; indexing refuses to run on an empty table). Code keeps only the algorithm: precedence, no symlinks, credentials/repos never rescued by include rules, the OpenPGP packet parser. Planned (added with their code): batch/land/backup tasks.
+Folder-context rules are personal, so they live in Postgres (`task rules -- list|add|import|enable|disable`; format example in `config/context_rules.example.toml`), never in the repo; the index policy (repos, dotfiles, logs, app installs, SSH keys, recovery kits, key/token content patterns, include overrides) is rules in Postgres, the only copy used at run time (`task policy -- list|add|import|enable|disable`; `config/policy_rules.example.toml` shows the import format; any bulk seeding is a SQL file; indexing refuses to run on an empty table). Code keeps only the algorithm: precedence, no symlinks, credentials/repos never rescued by include rules, the OpenPGP packet parser. The agent (`src/docstore/agent/`, run on other devices) is standard library only (a unit test enforces it), applies the policy locally, and installs as one `docstore-agent.pyz` file (PLAN.md Rev 15). **Any networking change (binding the server beyond loopback, DNS, Tailscale settings) needs the user's explicit approval first.** Planned (added with their code): batch/land/backup tasks.
 
 ## Testing and verification
 

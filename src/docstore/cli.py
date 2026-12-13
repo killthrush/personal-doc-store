@@ -1,5 +1,6 @@
 """docstore command line. Each stage works off catalog state and is resumable."""
 
+import ipaddress
 import os
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ import typer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from docstore import policy_rules, store
+from docstore import agent_registry, policy_rules, store
 from docstore import report as reports
 from docstore.audit import acknowledge, expunge, meta_findings
 from docstore.audit import audit as run_audit
@@ -35,6 +36,8 @@ rules_app = typer.Typer(no_args_is_help=True, help="Folder-based classification 
 app.add_typer(rules_app, name="rules")
 policy_app = typer.Typer(no_args_is_help=True, help="Personal index-policy rules (stored in Postgres).")
 app.add_typer(policy_app, name="policy")
+agent_app = typer.Typer(no_args_is_help=True, help="Remote agents: enrollment codes, listing, revocation.")
+app.add_typer(agent_app, name="agent")
 names_app = typer.Typer(no_args_is_help=True, help="Canonical restore filenames.")
 app.add_typer(names_app, name="names")
 
@@ -423,6 +426,73 @@ def policy_enable(rule_id: int) -> None:
 def policy_disable(rule_id: int) -> None:
     """Disable a rule (kept, so it can be re-enabled)."""
     typer.echo("disabled" if policy_rules.set_enabled(make_engine(), rule_id, False) else "no such rule")
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Address to listen on (loopback unless explicitly allowed)")] = "127.0.0.1",
+    port: int = 8765,
+    allow_non_loopback: Annotated[
+        bool, typer.Option(help="Listen beyond this machine. A network exposure: only with the user's approval")
+    ] = False,
+) -> None:
+    """Run the agent API server. Loopback only by default."""
+    if not _is_loopback(host) and not allow_non_loopback:
+        typer.echo(
+            f"refusing to listen on {host}: that exposes the server to a network. Pass --allow-non-loopback only "
+            "once that address has been approved (the tailnet address, never the LAN).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if not _is_loopback(host):
+        typer.echo(f"WARNING: listening on {host}:{port}; every agent needs an enrolled token", err=True)
+    import uvicorn
+
+    from docstore.server.app import create_app
+
+    uvicorn.run(create_app(make_engine()), host=host, port=port, log_level="info")
+
+
+@agent_app.command("enroll")
+def agent_enroll(name: Annotated[str, typer.Argument(help="Device name, e.g. bradbury")]) -> None:
+    """Create a one-time enrollment code for a device (valid 30 minutes, single use)."""
+    try:
+        code, expires = agent_registry.create_enrollment(make_engine(), name)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=2) from error
+    typer.echo(f"enrollment code for '{name}': {code}  (expires {expires:%H:%M:%S})")
+    typer.echo("on that device: python3 docstore-agent.pyz enroll --server <server url> --code " + code)
+
+
+@agent_app.command("list")
+def agent_list() -> None:
+    """Show enrolled agents, pending enrollments and revoked agents."""
+    rows = agent_registry.list_agents(make_engine())
+    if not rows:
+        typer.echo("no agents")
+    for row in rows:
+        state = "revoked" if row["revoked_at"] else "enrolled" if row["enrolled_at"] else "pending"
+        if row["pending"]:
+            state += " (new code outstanding)"
+        seen = f"{row['last_seen_at']:%Y-%m-%d %H:%M}" if row["last_seen_at"] else "never"
+        details = f"os={row['os'] or '?'}  agent={row['agent_version'] or '?'}  seen {seen}"
+        typer.echo(f"{row['name']:20} {state:28} {details}")
+
+
+@agent_app.command("revoke")
+def agent_revoke(name: str) -> None:
+    """Revoke an agent's token (its row is kept; re-enroll with a new code to use the name again)."""
+    typer.echo("revoked" if agent_registry.revoke(make_engine(), name) else "no such agent")
 
 
 @names_app.command("show")

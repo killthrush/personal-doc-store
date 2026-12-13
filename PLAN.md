@@ -289,6 +289,49 @@ Windows PowerShell: `Get-Volume -DriveLetter <X> | Select FileSystem, Size, Size
 - **`expunge <sha>`** (dry run by default): the single deliberate exception to the append-only catalog. For a file whose NAME discloses something, the user renames it on disk, expunges its records, and re-indexes. It deletes the blob's classification, tag links, scan results, locations, acknowledgements and blob row; shared tags and machines are kept; files on disk are never touched.
 - **Canonical restore names** (`blob.clean_name`, technical not privacy): duplicates are pruned from the backup (their locations stay recorded); the restore name is `clean_name` if set, otherwise the original name of the OLDEST location (earliest mtime, then first indexed), sanitized for Windows/FAT32 (illegal characters, reserved names, trailing dots, 200-char limit, extension kept or restored). `task names -- show|set|clear`.
 
+## REVISION 15 (2026-12-13): remote agents (DRAFT for review; nothing below is built yet)
+Builds on Revision 3 ("Agents (one per machine)"): agents hash where files live, send metadata, and move bytes only when asked. Decisions from the user: Python, same repo, painless install, **nothing that needs native compilation** (it tends to break on Windows; third-party libraries are fine if they are pure Python or ship prebuilt wheels for Windows, macOS and Linux). Applies to Macs now and `bradbury` (Windows, later Linux). The 1 TB SpiderOak recovery on `bradbury` (one tree per old device: three Macs plus `bradbury`'s own Windows tree) is the first customer. The Mac server has about 800 GB free, so bytes cannot pile up there: they flow through, and the permanent store lives on `bradbury`'s external USB drive, in a directory named `archive`.
+
+### What the agent does
+- `scan <root> --source <name>`: walk, apply the index policy **locally** (credentials and keys are flagged on the device and never leave it; only path, size and rule are sent), hash with `hashlib` in threads, and register `(path, size, mtime, sha256)` with the server. Paths are recorded relative to the tree root, so a SpiderOak device tree reads like the original machine's paths.
+- Incremental: a local SQLite cache (stdlib) of `(path, size, mtime_ns) -> sha256`, the same skip rule as the server-side indexer.
+- Bytes move only on request: the server asks for specific hashes (to scan with ClamAV, classify, or land in a batch) and the agent uploads those files. The agent always connects OUT; the server never reaches into a device and Postgres is never exposed.
+- Offline-tolerant (Rev 3): scan results are queued locally and sent idempotently when the server is reachable.
+
+### Server (on the Mac)
+- Small authenticated HTTP service (`docstore.server`, FastAPI, runs only on the Mac, so it is not bound by the agent's dependency rule).
+- Endpoints (JSON; paths as base64 of raw bytes so odd Mac and Windows names survive): `hello` (returns the policy rules from `policy_rule`, so Postgres stays the single source), `scan/begin`, `files` (batches of ~1000), `flags`, `scan/end` (counts and unreadable files), `wanted` (long-poll: hashes the server wants), `blob/<sha>` (PUT with resume offset; HEAD returns bytes received).
+- Uploads land in a staging area, are verified against the SHA-256 while streaming, and only then handed to the existing `malware` and `classify` stages. Mismatch (file changed since hashing) means discard and re-hash, never accept.
+- Auth: a per-device token from `task agent -- enroll <name>` (a one-time code the device exchanges for a token; only the token's hash is stored). Token files are mode 0600. Optionally cross-check the caller's tailnet identity.
+- Network exposure: **nothing listens beyond loopback until the user approves the exact bind address** (the tailnet IP, never the LAN). Per the standing rule, any networking change is asked first.
+
+### Catalog changes
+- `agent` (name, token hash, os, version, last seen), `scan` (agent, source, root, started, finished, complete, counts), `scan_error` (scan, raw path, error). Sources reuse `machine` (one row per SpiderOak device tree, named e.g. `spideroak:<device>`).
+- Unreadable files are recorded, so they appear in accounting instead of vanishing.
+- **Deferred (live machines only):** a location state `missing`, set by a scan that finished with `complete=true` for locations under that root it did not see (files deleted or renamed since an earlier scan). The static SpiderOak trees do not need it; it matters once agents rescan live machines. Rows are never deleted.
+
+### Per-source accounting report (`task report:source -- <name>`)
+For one device tree: files seen; duplicates of files elsewhere; unique files with bytes received; in store (verified); backed up (verified); excluded by rule, grouped by rule and size (repos, dotfiles, app installs, credentials, logs); unreadable; (later) missing. It lists what is NOT safe, and never declares anything safe: the user decides, and docstore never deletes from a source. Deleting an old SpiderOak tree needs: every unique file in the store and re-verified, new batches uploaded, and a sample restore matched by hash.
+
+### Packaging and install (painless, no compilation)
+- Layout in the same repo: `src/docstore/agent/` plus the shared `docstore/policy.py` (stdlib only). Dependency rule, enforced by a test: every agent dependency is pure Python or has prebuilt wheels for Windows, macOS and Linux. The core stays on the standard library (`hashlib`, `sqlite3`, `urllib`) because that keeps the install to one file; a pure-Python library is acceptable where it saves real effort.
+- Python: the same version as the project (3.14, via pyenv), so there are no compatibility shims.
+- `task build:agent` produces one file, `docstore-agent.pyz` (a zipapp; any pure-Python dependency is bundled into it). Install on any machine: copy the file, then `python3 docstore-agent.pyz enroll --server <tailnet name> --code <code>`, then `... scan <root> --source <name>`. No pip, no venv, no compiler. Config is a JSON file in the user's home.
+- Windows now, Linux later: no OS-specific code beyond path handling (long paths on Windows, raw bytes on POSIX).
+
+### Mac-specific policy rules (data, not code)
+`._*` AppleDouble files; `*.photoslibrary` internals (keep `originals`, drop derived data and databases); Finder tags and extended attributes do not survive a non-Mac filesystem, so a tree already downloaded to NTFS or exFAT has lost them. Verify that SpiderOak preserved modified times before relying on the "oldest duplicate" naming rule.
+
+### What can and cannot be verified about the SpiderOak download
+Docstore has no access to SpiderOak and no known way to ask it for per-file hashes (a search found none documented), so it can never prove a download matches the server. It can show: (1) per-device file counts and total bytes compared with the totals SpiderOak's own client shows (the user reads those); (2) integrity checks on content (archives, PDFs and images that fail to open or decode are listed); (3) agreement between trees (the same file in two device trees must hash identically); (4) a sample re-download of N random files through a second route, compared by hash. The report states these as evidence, never as proof.
+
+### Milestones
+M0 server skeleton, enroll, `hello` with rules (loopback only) **[built 2026-12-13: `docstore.server`, `docstore.agent`, `agent` table, `task agent`, `task serve:agent`]**. M1 register-only scan, scan/end, unreadable recording (`missing` is deferred until agents rescan live machines). M2 per-source accounting report. M3 wanted/upload pipeline into staging, then the existing stages. M4 zipapp build and install doc. Batch landing on `bradbury`'s drive follows once these work. Classification stays decoupled and may lag.
+
+### Open questions
+- Tailnet name and port for the server, and the approved bind address (a networking change: asked when we get there).
+- Filesystem of `bradbury`'s USB drive (the user will check; FAT32 would cap files at 4 GB, exFAT or NTFS are fine, and it may be reformatted for Linux much later). The store directory is `archive` at the drive's root.
+
 ## Requirements (from the user)
 - Catalog is the source of truth; S3 holds opaque blobs.
 - Dedupe everything; verify integrity (CRC/hash); document each ingest batch; test retrieval.

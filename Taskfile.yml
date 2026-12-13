@@ -192,6 +192,20 @@ tasks:
       - .venv/bin/docstore policy {{.CLI_ARGS}}
     silent: false
 
+  "agent":
+    desc: "Manage remote agents: task agent -- enroll <name> | list | revoke <name>"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore agent {{.CLI_ARGS}}
+    silent: false
+
+  "serve:agent":
+    desc: "Run the agent API server (loopback only unless --allow-non-loopback, which needs the user's approval)"
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - .venv/bin/docstore serve {{.CLI_ARGS}}
+    silent: false
+
   "expunge:blob":
     desc: "Remove every record of one blob (dry run unless --yes): task expunge:blob -- <sha256> [--yes]. Rename the file on disk first."
     dir: "{{.USER_WORKING_DIR}}"

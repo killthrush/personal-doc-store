@@ -266,6 +266,26 @@ class PolicyRuleRow(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
+class Agent(Base):
+    """A remote device allowed to talk to the server. Only hashes of secrets are stored: the long-lived bearer token
+    and the short-lived one-time enrollment code. Revoking clears the token hash; rows are kept for the record."""
+
+    __tablename__ = "agent"
+    __table_args__ = (CheckConstraint("name ~ '^[a-z0-9][a-z0-9._-]{0,62}$'", name="name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    token_hash: Mapped[str | None] = mapped_column(unique=True)
+    enroll_code_hash: Mapped[str | None] = mapped_column(unique=True)
+    enroll_expires_at: Mapped[datetime | None]
+    os: Mapped[str | None]
+    agent_version: Mapped[str | None]
+    enrolled_at: Mapped[datetime | None]
+    last_seen_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class AuditAck(Base):
     """A reviewed audit finding the user marked safe. Bound to a digest of the exact value reviewed (not the value),
     so the finding returns if the value ever changes."""
